@@ -9,6 +9,7 @@ export const divi = t => divOf[t], conf = t => divOf[t].slice(0, 3);
 export const MODES = {
   save: { name: "Backup Savior", text: "Der Starter fällt aus, die Saison steht auf der Kippe. Du kommst als Backup für die letzten vier Spiele.", form: "Vertrauen" },
   last: { name: "Letzter Ritt", text: "Eine Saison noch, dann ist Schluss. Hol dir zum Abschied den Super Bowl.", form: "Körper" },
+  seat: { name: "Hot Seat", text: "Acht Spiele vor Schluss wackelt dein Stuhl. Der Owner stellt jede Woche eine Forderung. Rette deinen Job.", form: "Rückhalt", coach: true },
 };
 // d: Schwierigkeit 1 bis 3, aus simulierten Saisons (game/check-season.mjs)
 // base: Partie, aus der das Playbook stammt. pro: wer diese Pässe wirklich warf. true: so ist es passiert, sonst erfunden.
@@ -26,9 +27,11 @@ export const CLUBS = [
   { key: "BAL24", d: 3, t: "BAL", y: 2024, base: "2024_20_BAL_BUF", x: "BUF", qb: "Lamar Jackson", pro: "Lamar Jackson" },
 ];
 export const club = k => CLUBS.find(c => c.key === k);
-export const clubs = mode => CLUBS.filter(c => !c.no?.includes(mode)).sort((a, b) => !!b.real?.[mode] - !!a.real?.[mode]);
+export const HARD = { KC17: 1, KC18: 1, PIT21: 3, BAL24: 3 };      // Schwierigkeit im Hot Seat, sonst mittel (game/check-coach.mjs)
+export const START = { save: 4, seat: 8 };           // Restspiele beim Einstieg
+export const clubs = mode => CLUBS.filter(c => (MODES[mode].coach || !c.no?.includes(mode))).sort((a, b) => !!b.real?.[mode] - !!a.real?.[mode]);
 export const BACKUP = { PHI17: "Nick Foles", SF22: "Brock Purdy", NO20: "Jameis Winston", PIT21: "Mason Rudolph", TB22: "Blaine Gabbert", NE17: "Brian Hoyer", KC17: "Patrick Mahomes", LA18: "Sean Mannion", KC18: "Chad Henne", BUF24: "Mitchell Trubisky", BAL24: "Josh Johnson" };
-export const hero = (key, mode) => mode === "save" ? BACKUP[key] : club(key).qb;
+export const hero = (key, mode) => mode === "seat" ? "Headcoach" : mode === "save" ? BACKUP[key] : club(key).qb;
 export const ROUND = { WC: "Wild Card Round", DIV: "Divisional Round", CON: "Conference Championship", SB: "Super Bowl" };
 const NEXT = { WC: "DIV", DIV: "CON", CON: "SB" }, HOST = { 2017: "Minneapolis", 2018: "Atlanta", 2020: "Tampa", 2021: "Inglewood", 2022: "Glendale", 2024: "New Orleans" };
 const NEED = { QB: ["arm", "acc", "spd"], WR: ["spd", "hnd", "rte"], TE: ["spd", "hnd", "rte"], RB: ["spd", "run", "hnd", "rte"], OL: ["blk"], DL: ["rsh", "tkl", "spd"], LB: ["cov", "rsh", "tkl", "spd"], DB: ["cov", "tkl", "spd"] };
@@ -73,26 +76,40 @@ export const rec = q => `${q.w}${J}${q.l}${q.d ? `${J}${q.d}` : ""}`;
 export const the = t => t === "WAS" ? "Washington" : `die ${TEAM[t].name}`, at = t => t === "WAS" ? "in Washington" : `bei den ${TEAM[t].name}`;
 
 // ---------- Saison anlegen ----------
-export function create(key, mode, len, L) {
-  const c = club(key), my = mine(L, c.t), sea = { v: 1, key, mode, len, res: {}, flips: [], stage: "REG", f: mode === "save" ? 35 : 100, st: { g: 0, att: 0, cmp: 0, yds: 0, td: 0, int: 0, sk: 0, ru: 0, ry: 0, n: 0, x: 0, pro: 0 }, news: [], hist: [] };
-  sea.week = mode === "last" ? 1 : L.games[my.at(-4)][0]; sea.from = mode === "last" ? 0 : sea.week;
-  if (mode === "save") {
-    // Bilanz so setzen, dass drei Siege aus vier Spielen reichen und zwei in der Regel nicht
-    const before = my.slice(0, -4), last = my.slice(-4), won = i => { const g = L.games[i]; return g[3] === c.t ? g[5] > g[4] : g[4] > g[5]; };
+export function create(key, mode, len, L, rnd = Math.random) {
+  const c = club(key), my = mine(L, c.t), sea = { v: 1, key, mode, len, res: {}, flips: [], stage: "REG", f: { save: 35, last: 100, seat: 40 }[mode], st: { g: 0, att: 0, cmp: 0, yds: 0, td: 0, int: 0, sk: 0, ru: 0, ry: 0, n: 0, x: 0, pro: 0 }, news: [], hist: [] };
+  const N = START[mode];
+  sea.week = mode === "last" ? 1 : L.games[my.at(-N)][0]; sea.from = mode === "last" ? 0 : sea.week;
+  if (N) {
+    // Bilanz so setzen, dass drei Siege aus vier Spielen (oder sechs aus acht) reichen und weniger in der Regel nicht
+    const before = my.slice(0, -N), last = my.slice(-N), won = i => { const g = L.games[i]; return g[3] === c.t ? g[5] > g[4] : g[4] > g[5]; };
     const real = before.filter(won).length, close = l => l.sort((a, b) => Math.abs(L.games[a][4] - L.games[a][5]) - Math.abs(L.games[b][4] - L.games[b][5]));
     const W0 = close(before.filter(won)), L0 = close(before.filter(i => !won(i) && L.games[i][4] !== L.games[i][5]));
     const makes = (flips, wins) => { const ex = {}; last.forEach((i, k) => { const h = L.games[i][3] === c.t; ex[i] = wins[k] === h ? [20, 24] : [24, 20]; }); return seeding(table({ ...sea, flips }, L, ex), conf(c.t), L).find(q => q.t === c.t).in; };
     for (let w = 0; w <= before.length; w++) {
       const flips = w <= real ? W0.slice(0, real - w) : L0.slice(0, w - real);
       if (w > real && w - real > L0.length) break;
-      sea.flips = flips; if ([0, 1, 2, 3].filter(k => makes(flips, [0, 1, 2, 3].map(j => j !== k))).length >= 3) break;
+      sea.flips = flips; if ([0, 1, 2, 3].filter(k => makes(flips, last.map((_, j) => j % 4 !== k))).length >= 3) break;
     }
     const T = table(sea, L)[c.t], g = L.games.filter((_, i) => before.includes(i)).length;
-    sea.news.push([`${c.qb} verletzt, Saison-Aus`, `Trainer: „${BACKUP[key]} ist unser Mann.“ Bei ${rec(T)} zählt jetzt jedes Spiel.`]);
+    if (mode === "seat") sea.news.push(["Der Owner verliert die Geduld", `Bilanz ${rec(T)}. „Ich will die Playoffs sehen. Sonst sitzt hier nächstes Jahr jemand anderes.“`]);
+    else sea.news.push([`${c.qb} verletzt, Saison-Aus`, `Trainer: „${BACKUP[key]} ist unser Mann.“ Bei ${rec(T)} zählt jetzt jedes Spiel.`]);
     sea.note = sea.flips.length ? `Die Bilanz ist Teil der Geschichte. Echt stand es nach ${g} Spielen bei ${real} Siegen.` : `So stand es nach ${g} Spielen wirklich.`;
   } else sea.news.push([`${c.qb} kündigt sein Karriereende an`, "„Ein letztes Mal alles geben. Dann ist Schluss.“"]);
+  if (mode === "seat") demand(sea, L, rnd);
   return sea;
 }
+// Hot Seat: Forderung des Owners für das nächste Spiel, gemessen an Stärke und Punkteschnitt des Gegners
+function demand(sea, L, rnd) {
+  sea.goal = null; const t = club(sea.key).t, n = upcoming(sea, L); if (!n || n.po) return;
+  let f = 0, a = 0, k = 0; for (const g of L.games) if (g[2] === n.opp || g[3] === n.opp) { const h = g[3] === n.opp; f += g[h ? 5 : 4]; a += g[h ? 4 : 5]; k++; }
+  const e = edge(L, n.away, n.home) * (n.home === t ? 1 : -1), short = sea.len < 600, z = short ? .38 : 1, big = short ? 4 : 7, pts = Math.round(a / k * z) + 1, hold = Math.round(f / k * z), l = [{ k: "pts", v: pts, text: `Mach mindestens ${pts} Punkte` }, { k: "hold", v: hold, text: `Lass höchstens ${hold} Punkte zu` }];
+  if (e > 4) l.push({ k: "by", v: big, text: `Gewinn mit mindestens ${big} Punkten Vorsprung` }); else if (e < -3) l.push({ k: "by", v: -big, text: `Verlier nicht höher als mit ${big} Punkten` }); else l.push({ k: "by", v: short ? 2 : 3, text: `Gewinn mit mindestens ${short ? 2 : 3} Punkten Vorsprung` });
+  if (divOf[n.opp] === divOf[t]) l.push({ k: "by", v: 1, text: "Schlag den Division-Rivalen" });
+  const q = l.filter(q => q.k !== sea.gk); sea.goal = q[Math.floor(rnd() * q.length)]; sea.gk = sea.goal.k;
+}
+export const met = (g, me, op) => g.k === "pts" ? me >= g.v : g.k === "hold" ? op <= g.v : me - op >= g.v;
+export const SAFE = 60;                       // ab hier behältst du den Job auch ohne Playoffs
 
 // ---------- Nächstes Spiel ----------
 const COLD = ["BUF", "GB", "NE", "CHI", "CLE", "PIT", "DEN", "KC", "NYJ", "NYG", "PHI", "CIN", "BAL", "WAS"];
@@ -122,6 +139,7 @@ export function place(sea, L, n) {
 const SIDE = { QB: 0, RB: 0, WR: 0, TE: 0, OL: 0, DL: 1, LB: 1, DB: 1 }, GRP = { FB: "RB", HB: "RB", RB: "RB", WR: "WR", TE: "TE", QB: "QB", T: "OL", G: "OL", C: "OL", OT: "OL", OG: "OL", OL: "OL", DE: "DL", DT: "DL", NT: "DL", DL: "DL", CB: "DB", DB: "DB", FS: "DB", SS: "DB", S: "DB" };
 export function skill(sea, L) {                   // Attribute deines Quarterbacks nach Form
   const c = club(sea.key), f = sea.f, b = sea.mode === "save" ? attrs(L.qb2[c.t]) : { ...(sea.qb0 || {}) };
+  if (sea.mode === "seat") return b;
   if (sea.mode === "save") b.acc = Math.round(cl(b.acc + (f - 35) / 65 * 14, 40, 99));
   else for (const [k, w] of [["arm", .16], ["acc", .1], ["spd", .14]]) b[k] = Math.round(Math.max(30, b[k] - (100 - f) * w));
   return b;
@@ -134,7 +152,7 @@ function trim(lib, t) {
 }
 export function model(M0, RAW, data, L, sea, n) {
   const c = club(sea.key), me = c.t, X = c.x, B = bundle(M0, RAW, data, n.wx), q0 = Object.entries(data.roster).find(([k, p]) => k.startsWith(me + "-") && p.n === c.qb);
-  if (sea.mode === "last") sea.qb0 ||= q0 ? q0[1].a : attrs(L.squads[me].find(r => r[4] === "QB"));
+  if (sea.mode !== "save") sea.qb0 ||= q0 ? q0[1].a : attrs(L.squads[me].find(r => r[4] === "QB"));
   const Q = sea.mode === "save" ? L.qb2[me] : [q0 ? +q0[0].split("-")[1] : 12, c.qb, c.qb.split(" ").at(-1), "QB", "QB"], qa = skill(sea, L), roster = {};
   for (const [k, p] of Object.entries(data.roster)) if (k.startsWith(me + "-") && p.g !== "QB") roster[k] = p;
   roster[`${me}-${Q[0]}`] = { n: Q[1], p: "QB", g: "QB", a: qa };
@@ -183,7 +201,7 @@ const pair = (sea, L, r, rnd) => {                // Paarungen der Runde: höher
 };
 function round(sea, L, r, rnd) {                  // Runde ansetzen; bei Freilos läuft sie durch
   const t = club(sea.key).t; sea.stage = r; sea.po.games.push(...pair(sea, L, r, rnd));
-  if (!sea.po.games.some(g => g.r === r && (g.home === t || g.away === t))) { rest(sea, L, r, rnd); if (sea.mode === "last") sea.f = cl(sea.f + 12, 0, 100); sea.news.push(["Freilos in der ersten Runde", sea.mode === "last" ? "Eine Woche Pause tut dem Körper gut." : "Eine Woche mehr zum Trainieren."]); round(sea, L, NEXT[r], rnd); }
+  if (!sea.po.games.some(g => g.r === r && (g.home === t || g.away === t))) { rest(sea, L, r, rnd); if (sea.mode === "last") sea.f = cl(sea.f + 12, 0, 100); sea.news.push(["Freilos in der ersten Runde", sea.mode === "last" ? "Eine Woche Pause tut dem Körper gut." : "Eine Woche mehr zum Vorbereiten."]); round(sea, L, NEXT[r], rnd); }
 }
 const rest = (sea, L, r, rnd) => { for (const g of sea.po.games) if (g.r === r && !g.s) g.s = sim(L, g.away, g.home, rnd, 0, r === "SB"); };
 const one = (a, rnd) => a[Math.floor(rnd() * a.length)];
@@ -196,20 +214,31 @@ export function finish(sea, L, n, score, how, st, rnd = Math.random) {
   const f0 = sea.f;
   if (sea.mode === "save") sea.f = Math.round(cl(sea.f + (win ? 9 : tie ? 0 : -7) + cl(x * 30, -8, 10), 5, 100));
   else sea.f = Math.round(cl(sea.f + (how === "rest" ? 12 : how === "sim" ? -4 : -(1 + (st?.sk || 0) * 1.5 + (st?.ru || 0) * .5)), 0, 100));
+  if (sea.mode === "seat") {
+    sea.f = f0; const g = n.po ? null : sea.goal, ok = g && met(g, me, op); sea.did = g ? { ...g, ok } : null;
+    if (!n.po) sea.f = Math.round(cl(f0 + (win ? 9 : tie ? -2 : -11) + (ok ? 6 : -6) - (op - me >= 17 ? 5 : 0), 0, 100));
+  }
   // Schlagzeile
   const S = `${me}:${op}`; let h, d;
-  if (n.po && sea.stage === "SB") [h, d] = win ? sea.mode === "save" ? ["Vom Backup zum Champion", `Super Bowl gewonnen, ${S} gegen ${O}. Vor ein paar Wochen kannte dich kaum jemand.`] : ["Der perfekte Abschied", `Super Bowl gewonnen, ${S} gegen ${O}. Du gehst als Champion.`] : ["So nah dran", `Der Super Bowl geht mit ${S} an ${O}.`];
+  if (sea.mode === "seat") {
+    const g = sea.did;
+    if (n.po) [h, d] = win ? sea.stage === "SB" ? ["Vom Hot Seat zum Titel", `Super Bowl gewonnen, ${S} gegen ${O}. Der Owner verlängert noch auf dem Feld.`] : [`Weiter! ${S} gegen ${O}`, sea.stage === "CON" ? "Ihr steht im Super Bowl." : "Eine Runde näher am Super Bowl."] : [sea.stage === "SB" ? "So nah dran" : "Aus in den Playoffs", `${S} gegen ${O}. Deinen Job behältst du.`];
+    else [h, d] = [win ? `Sieg gegen ${O}, ${S}` : tie ? `Remis gegen ${O}, ${S}` : `Niederlage gegen ${O}, ${S}`, g.ok ? win ? "Forderung erfüllt. Der Owner lächelt sogar." : "Forderung erfüllt, der Owner bleibt ruhig." : win ? "Gewonnen, aber der Owner wollte mehr." : "Der Owner verlässt die Loge vor dem Abpfiff."];
+  } else if (n.po && sea.stage === "SB") [h, d] = win ? sea.mode === "save" ? ["Vom Backup zum Champion", `Super Bowl gewonnen, ${S} gegen ${O}. Vor ein paar Wochen kannte dich kaum jemand.`] : ["Der perfekte Abschied", `Super Bowl gewonnen, ${S} gegen ${O}. Du gehst als Champion.`] : ["So nah dran", `Der Super Bowl geht mit ${S} an ${O}.`];
   else if (n.po) [h, d] = win ? [one([`Weiter! ${S} gegen ${O}`, `${TEAM[t].name} werfen ${O} raus`], rnd), sea.stage === "CON" ? "Ihr steht im Super Bowl." : "Eine Runde näher am Super Bowl."] : ["Aus in den Playoffs", `${S} gegen ${O}. ${sea.mode === "last" ? "Das war dein letztes Spiel." : "Aber alle wissen jetzt, wer du bist."}`];
   else if (how === "rest") [h, d] = win ? ["Sieg ohne den Chef", `${S} gegen ${O}, während du dich geschont hast.`] : ["Ohne dich reicht es nicht", `${S} gegen ${O}. Der Körper dankt, die Tabelle nicht.`];
   else [h, d] = win ? [one([`Sieg gegen ${O}, ${S}`, `${S}: ${TEAM[t].name} schlagen ${O}`], rnd), st?.td >= 3 ? `${st.td} Touchdown-Pässe. Die Kabine feiert dich.` : sea.mode === "save" ? "Der Coach traut dir mehr zu." : one(["Alt? Von wegen.", "Die Fans singen deinen Namen."], rnd)] : [tie ? `Remis gegen ${O}, ${S}` : `Niederlage gegen ${O}, ${S}`, st?.int >= 2 ? `${st.int} Interceptions waren zu viel.` : sea.mode === "save" ? "Die Kritiker melden sich." : "Die Zeit läuft."];
   sea.news.push([h, d]); sea.df = sea.f - f0;
+  if (sea.mode === "seat" && sea.f <= 0 && !n.po) { sea.stage = "END"; sea.out = "FIRED"; sea.week++; sea.goal = null; sea.rec = rec(table({ ...sea, stage: "REG" }, L)[t]); sea.news.push(["Gefeuert", `Der Rückhalt ist aufgebraucht. Mit ${sea.rec} musst du dein Büro räumen.`]); return sea; }
   if (!n.po) {
     const nx = mine(L, t).find(i => !sea.res[i] && !past(sea, L, i));
-    if (nx !== undefined) { const w = L.games[nx][0]; if (sea.mode === "last" && w > n.week + 1) { sea.f = cl(sea.f + 10, 0, 100); sea.news.push(["Spielfreie Woche", "Ein Wochenende ohne Hits. Der Körper erholt sich."]); } sea.week = w; return sea; }
+    if (nx !== undefined) { const w = L.games[nx][0]; if (sea.mode === "last" && w > n.week + 1) { sea.f = cl(sea.f + 10, 0, 100); sea.news.push(["Spielfreie Woche", "Ein Wochenende ohne Hits. Der Körper erholt sich."]); } sea.week = w; if (sea.mode === "seat") demand(sea, L, rnd); return sea; }
     sea.week = 99; sea.stage = "END"; const T = table(sea, L), all = { AFC: seeding(T, "AFC", L), NFC: seeding(T, "NFC", L) }, q = all[conf(t)].find(q => q.t === t); sea.rec = rec(q); sea.seed = q.seed;
+    sea.goal = null;
+    if (!q.in && sea.mode === "seat") { const stay = sea.f >= SAFE; sea.out = stay ? "REG" : "FIRED"; sea.news.push(stay ? ["Keine Playoffs, aber der Job ist sicher", `${rec(q)}. Der Owner glaubt an dich und gibt dir noch ein Jahr.`] : ["Gefeuert", `Mit ${rec(q)} keine Playoffs, und der Rückhalt reicht nicht. Der Owner sucht einen neuen Coach.`]); return sea; }
     if (!q.in) { sea.out = "REG"; sea.news.push(["Playoffs verpasst", `Mit ${rec(q)} reicht es nur für Platz ${q.seed} in der ${conf(t)}.`]); return sea; }
     sea.po = { AFC: all.AFC.filter(q => q.in).map(q => q.t), NFC: all.NFC.filter(q => q.in).map(q => q.t), games: [] };
-    sea.news.push(["Playoffs!", `${rec(q)}, Platz ${q.seed} in der ${conf(t)}.`]); round(sea, L, "WC", rnd); return sea;
+    sea.news.push(["Playoffs!", `${rec(q)}, Platz ${q.seed} in der ${conf(t)}.${sea.mode === "seat" ? " Dein Job ist gerettet." : ""}`]); round(sea, L, "WC", rnd); return sea;
   }
   const r = sea.stage; rest(sea, L, r, rnd);
   if (!win) { sea.out = r; sea.stage = "END"; } else if (r === "SB") { sea.champ = true; sea.stage = "END"; } else round(sea, L, NEXT[r], rnd);

@@ -2,7 +2,7 @@
 import * as E from "./engine.js";
 import { TEAM } from "./venues.js";
 
-const other = (G, t) => t === (G.home || "NE") ? G.away || "KC" : G.home || "NE";
+export const other = (G, t) => t === (G.home || "NE") ? G.away || "KC" : G.home || "NE";
 export const NAME = Object.fromEntries(Object.entries(TEAM).map(([t, q]) => [t, q.name]));
 // home/away, first: wer den Eröffnungs-Kickoff bekam, po: Playoffs (Overtime ohne Remis), both: beide bekommen in der Overtime den Ball (Playoffs ab 2022)
 const DUEL = { home: "NE", away: "KC", first: "NE", city: "Foxborough", po: false };
@@ -26,8 +26,18 @@ function start(G, team, yl) {
 }
 function kickoff(G, to, rnd) {
   if (G.done) return;
+  if (G.coach && to === G.opp && G.q === 4 && G.clock > 0 && G.clock < 420 && diff(G, G.me) < 0) { G.ko = true; G.off = G.me; return; }      // Coach entscheidet: tief oder onside
   if (rnd() < 0.58) { start(G, to, 75); say(G, `Kickoff, Touchback. ${NAME[to]} an der eigenen 25`, to); }
   else { const y = Math.round(cl(24 + norm(rnd) * 6 + (rnd() < .04 ? 30 : 0), 8, 80)); run(G, 5); start(G, to, 100 - y); say(G, `Kickoff-Return bis zur ${spotName(G, to, 100 - y)}`, to); }
+}
+export function kickAway(G, onside, rnd = Math.random) {
+  delete G.ko; if (!onside) { const c = G.coach; G.coach = false; kickoff(G, G.opp, rnd); G.coach = c; return; }
+  const ok = rnd() < .1; run(G, 3); start(G, ok ? G.me : G.opp, ok ? 54 : 45); say(G, ok ? `Onside Kick erobert! Ball für die ${NAME[G.me]}` : `Onside Kick misslungen, ${NAME[G.opp]} am Ball`, G.off, true);
+}
+// Timeout des Coaches: holt die Zeit zurück, die nach dem letzten Spielzug abgelaufen ist
+export function timeout(G) {
+  if (!(G.ran > 1) || !(G.to[G.me] > 0)) return false;
+  G.clock += G.ran - 1; G.ran = 0; G.to[G.me]--; say(G, `Timeout ${NAME[G.me]}, noch ${G.to[G.me]}`, G.me); return true;
 }
 const run = (G, s) => { G.clock = Math.max(0, G.clock - s); };
 const late = G => G.q >= 4 ? G.clock < 300 : G.q === 2 && G.clock < 120;
@@ -35,19 +45,20 @@ const diff = (G, t) => G.score[t] - G.score[other(G, t)];
 
 // Uhr nach dem Spielzug: Laufzeit, Two-Minute Warning, Timeouts, Zeit bis zum nächsten Snap
 function clockAfter(G, dur, running, rnd) {
-  const half = G.q === 2 || G.q === 4, b = G.clock; run(G, dur);
+  const half = G.q === 2 || G.q === 4, b = G.clock, own = G.coach && G.off === G.me ? G.tempo : ""; run(G, dur); G.ran = 0;
   if (half && b > 120 && G.clock <= 120) { running = false; say(G, "Two-Minute Warning", null); }
   if (!running || !G.clock) return;
   const d = diff(G, G.off), hurry = late(G) && (G.q === 2 ? true : d < 0 || (d === 0 && G.clock < 120)), ice = G.q >= 4 && d > 0 && G.clock < 360;
   const need = hurry ? G.off : ice ? other(G, G.off) : null;
-  if (need && G.clock < 120 && G.to[need] > 0 && (need !== G.off || G.clock < 75)) { G.to[need]--; run(G, 2); say(G, `Timeout ${NAME[need]}, noch ${G.to[need]}`, need); return; }
-  let off = hurry ? 13 : ice ? 38 : 27 + rnd() * 9;
+  if (need && !(G.coach && need === G.me) && G.clock < 120 && G.to[need] > 0 && (need !== G.off || G.clock < 75)) { G.to[need]--; run(G, 2); say(G, `Timeout ${NAME[need]}, noch ${G.to[need]}`, need); return; }
+  let off = hurry ? 13 : ice ? 38 : 27 + rnd() * 9; if (own === "fast") off = 13; else if (own === "slow") off = 38;
   if (half && G.clock > 120 && G.clock - off <= 120) { G.clock = 120; say(G, "Two-Minute Warning", null); return; }
-  run(G, off);
+  const c = G.clock; run(G, off); if (G.coach) G.ran = c - G.clock;
 }
 // Vor jedem Snap aufrufen: beendet Viertel und Halbzeit
 export function advance(G, rnd = Math.random) {
   while (G.clock <= 0 && !G.conv && !G.done) {
+    G.ran = 0; delete G.ko;
     if (G.q === 1 || G.q === 3) { G.q++; G.clock = G.qlen; say(G, `${G.q}. Viertel`, null); }
     else if (G.q === 2) { G.q = 3; G.clock = G.qlen; G.to = { [G.off]: 3, [other(G, G.off)]: 3 }; say(G, `Halbzeit, ${line(G)}`, null, true); kickoff(G, other(G, G.first || "NE"), rnd); }
     else if (G.q > 4 && G.po && diff(G, G.me) === 0) { G.q++; G.clock = 900; say(G, "Weiter in der Overtime", null, true); }
@@ -68,6 +79,7 @@ function touchdown(G, team, rnd, txt) {
   G.score[team] += 6; say(G, `Touchdown ${NAME[team]}! ${txt}`, team, true); if (!both(G)) possOver(G, true); if (G.done) return;
   const d = diff(G, team), two = (G.q === 4 || (G.q > 4 && d < 0)) && [-2, -5, -10, 1, 5].includes(d);
   G.off = team;
+  if (G.coach && team === G.me) { Object.assign(G, { conv: true, two, down: 1, yl: 2, ytg: 2 }); return; }
   if (two && team === G.me) { Object.assign(G, { conv: true, down: 1, yl: 2, ytg: 2 }); return; }
   if (two) { const ok = rnd() < .47; if (ok) G.score[team] += 2; say(G, `Two-Point Conversion ${ok ? "gut" : "gestoppt"}, ${line(G)}`, team); }
   else { const ok = rnd() < .94; if (ok) G.score[team]++; say(G, `Extrapunkt ${ok ? "gut" : "daneben"}, ${line(G)}`, team); }
@@ -107,7 +119,9 @@ export function play(G, r, rnd = Math.random) {
 export const fgProb = (M, yl) => yl + 18 > 63 ? 0.02 : 1 / (1 + Math.exp(-(M.fg[0] + M.fg[1] * (yl + 18) + (M.fgAir || 0))));
 export function kick(G, M, kind, rnd = Math.random) {
   const t = G.off, o = other(G, t), yl = G.yl;
-  if (kind === "fg") {
+  if (kind === "pat") {
+    const ok = rnd() < .94; if (ok) G.score[t]++; G.conv = false; say(G, `Extrapunkt ${ok ? "gut" : "daneben"}, ${line(G)}`, t); if (both(G)) possOver(G); kickoff(G, o, rnd);
+  } else if (kind === "fg") {
     const ok = rnd() < fgProb(M, yl); if (ok) G.score[t] += 3;
     say(G, `Field Goal aus ${yl + 18} Yards ${ok ? `gut, ${line(G)}` : "daneben"}`, t, true); clockAfter(G, 5, false, rnd);
     if (ok) { possOver(G); kickoff(G, o, rnd); } else turnover(G, o, Math.min(80, 100 - (yl + 7)), rnd);
@@ -131,7 +145,7 @@ export function mood(G) {
   if (G.q >= 4 && G.clock < 360 && d > 0) return "ice";
   return "base";
 }
-function kickCall(G, M) {
+export function kickCall(G, M) {
   const d = diff(G, G.off), left = G.clock, o = other(G, G.off), m = mood(G), fg = fgProb(M, G.yl);
   if (G.q >= 4 && d > 0 && left < 40 * (4 - G.down) - 42 * Math.min(G.to[o], 4 - G.down) + 5) return "kneel";
   if (G.q === 2 && left < 25 && G.yl > 75 && G.down < 4) return "kneel";
@@ -150,18 +164,20 @@ function kickCall(G, M) {
   return go > best[1] + .35 ? null : best[0];                    // Coaches entscheiden etwas vorsichtiger als das Modell
 }
 const depth = s => s.ay == null ? 5 : s.ay;
-// Spielzug zur Lage wählen: erst Lauf oder Pass nach Liga-Tendenz, dann der ähnlichste echte Spielzug
-export function call(G, M, lib, rnd = Math.random, n = 3) {
-  const special = G.conv ? null : kickCall(G, M);
-  if (special) return { type: special };
+// Pass-Anteil der Liga in dieser Lage
+export function passProb(G, M) {
   const m = mood(G), st = m === "hurry" ? 1 : m === "ice" ? 2 : 0, b = G.ytg < 3 ? 0 : G.ytg < 7 ? 1 : G.ytg < 11 ? 2 : 3;
   let pass = M.passRate[st][G.down - 1][b];
   pass = cl(pass + (M.tilt?.[G.off] || 0), .03, .98);           // Eigenheit des Teams in der echten Saison
   if (m === "conv") pass = .6;
   if (m === "sit") pass = .15;
   if (m === "hurry" && G.q >= 4 && G.clock < 120) pass = .97;
-  const isPass = rnd() < pass, deep = m === "hurry" && G.clock < 12 && G.yl > 30;
-  const rate = s => {
+  return pass;
+}
+// Wie gut passt ein echter Spielzug zur Lage? Kleiner ist besser
+export function rater(G, m, rnd) {
+  const deep = m === "hurry" && G.clock < 12 && G.yl > 30;
+  return s => {
     let c = Math.abs(Math.log(G.ytg + 1) - Math.log(s.ytg + 1)) * 1.3 + (s.down === G.down ? 0 : .35);
     if (G.yl <= 12) c += Math.abs(G.yl - s.yl) / 9; else if (s.yl < 12) c += 2.5; else c += Math.abs(G.yl - s.yl) / 70;
     if (!s.run) {
@@ -176,6 +192,12 @@ export function call(G, M, lib, rnd = Math.random, n = 3) {
     c += (G.used[s.id] || 0) * 1.1 + (G.recent.includes(s.id) ? 4 : 0);
     return c + rnd() * .9;
   };
+}
+// Spielzug zur Lage wählen: erst Lauf oder Pass nach Liga-Tendenz, dann der ähnlichste echte Spielzug
+export function call(G, M, lib, rnd = Math.random, n = 3) {
+  const special = G.conv ? null : kickCall(G, M);
+  if (special) return { type: special };
+  const m = mood(G), isPass = rnd() < passProb(G, M), rate = rater(G, m, rnd);
   const list = lib.filter(s => s.off === G.off).map(s => ({ s, c: rate(s) + (s.run === !isPass ? 0 : 6) })).sort((a, b) => a.c - b.c).slice(0, n)
     .map(({ s }) => ({ id: s.id, mirror: (G.used[s.id] || 0) % 2 ? true : rnd() < .5 }));
   return { type: "play", list, mood: m };

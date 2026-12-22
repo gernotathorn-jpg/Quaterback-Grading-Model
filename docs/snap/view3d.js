@@ -342,7 +342,7 @@ export function create(canvas, maskCv, TEAM, paint) {
     const q = s.qbp.path[s.rel], a = s.recv.map(p => { const c = p.path[Math.min(s.rel, s.snap + 15)]; return Math.atan2(c.y - q.y, Math.max(4, c.x - q.x)); });
     rest = Math.max(-.4, Math.min(.4, a.reduce((x, y) => x + y, 0) / (a.length || 1) * .8)); yaw = rest;
   }
-  let team = null;
+  let team = null, frameKind = "", kit = null, cs = null;
   function size(w, h) {
     W = w; H = h; const px = opt.px * (w < 600 ? .75 : 1), a = w / h, hf = (a < 1 ? 76 : 88) * Math.PI / 180;      // CSS-Pixel je Spielpixel
     lw = Math.ceil(w / px); lh = Math.ceil(h / px);
@@ -351,7 +351,26 @@ export function create(canvas, maskCv, TEAM, paint) {
     maskCv.width = lw; maskCv.height = lh; if (team) drawMask();
   }
   // Blick aus dem Helm: Schale, Polster und Gitter Pixel für Pixel
+  // Coach: Kappenschirm und Headset an der Seitenlinie, Fensterrahmen und Pult in der Booth
+  function drawFrame() {
+    const g = maskCv.getContext("2d"), put = (c, x, y, w, h) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), Math.ceil(w), Math.ceil(h)); }, C = TEAM[kit];
+    g.clearRect(0, 0, lw, lh);
+    if (frameKind === "booth") {
+      const t = Math.max(5, lw * .018), d = lh * .075;
+      put("#0a0d12", 0, 0, lw, t); put("#0a0d12", 0, 0, t, lh); put("#0a0d12", lw - t, 0, t, lh); put("#3b434f", t, t, lw - 2 * t, 2);
+      for (const x of [.33, .67]) { put("#0a0d12", x * lw - t / 3, 0, t * .7, lh); put("#3b434f", x * lw - t / 3, 0, 1, lh); }
+      put("#2b2118", 0, lh - d, lw, d); put("#4a3a2a", 0, lh - d, lw, 2);
+      for (let i = 0; i < 9; i++) for (let j = 0; j < 18; j += 3) put("#ffffff12", lw * .06 + i * 9 + j, t + i * 7 + 6, 2, 1);
+    } else {
+      const m = lh * .085;
+      for (let x = 0; x < lw; x++) { const u = x / lw * 2 - 1, y = m * (1 - .55 * u * u); put(C.chip, x, 0, 1, y); put("#00000055", x, y - 3, 1, 3); put("#0a0d12", x, y, 1, 2); if (x % 5 === 0) put("#ffffff40", x, y - 6, 2, 1); }
+      const X = lw * .015, Y = lh * .56, L = Math.max(26, Math.min(lw * .16, 60));
+      for (let i = 0; i < L; i++) { const y = Y + (i / L) ** 1.7 * lh * .1; put("#0a0d12", X + i, y - 1, 2, 5); put("#4b535f", X + i, y, 2, 2); }
+      put("#0a0d12", X + L - 3, Y + lh * .1 - 4, 13, 10); put("#23282f", X + L - 2, Y + lh * .1 - 3, 11, 8); put("#59616d", X + L, Y + lh * .1 - 2, 6, 2);
+    }
+  }
   function drawMask() {
+    if (frameKind) return drawFrame();
     const g = maskCv.getContext("2d"), col = TEAM[team].mask, sh = TEAM[team].helm, put = (c, x, y, w = 1, h = 1) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
     g.clearRect(0, 0, lw, lh);
     const tall = lh > lw;
@@ -383,6 +402,8 @@ export function create(canvas, maskCv, TEAM, paint) {
   const TUCK = { sr: .35, er: 2, zr: -.25 };
   // Aktionen: t Sekunden relativ zum Ballkontakt (Fang) oder zum Ende des Spielzugs
   const ACT = {
+    ready: J => { Object.assign(J, both(.75, 1.75, -.2)); J.lean -= .06; },
+    throw: (J, t) => { const k = ease(-.12, .06, t), m = ease(.08, .3, t); J.sr = 1.2 + 1.7 * k - 2.1 * m; J.er = 1.7 - 1.5 * k + .3 * m; J.zr = .3; J.sl = 1.2 - 1.2 * k; J.el = .8; J.twist = -.5 + .9 * m; J.lean = -.05 - .2 * m; },
     chest: (J, t) => { const k = ease(-.5, -.06, t), m = ease(0, .28, t); Object.assign(J, both(1.45 * k * (1 - m) + .65 * m, .35 + 1.5 * m, .18 * k)); J.lean -= .12 * k * (1 - m); },
     over: (J, t) => { const k = ease(-.6, -.08, t), m = ease(.02, .34, t); Object.assign(J, both(2.05 * k * (1 - m) + .6 * m, .75 * k + 1.1 * m, .22 * k)); J.hx = .75 * k * (1 - m); J.lean += .22 * k * (1 - m); },
     jump: (J, t) => { const k = ease(-.42, -.1, t), m = ease(.12, .42, t), a = lim(1 - (t / .4) ** 2, 0, 1); Object.assign(J, both(2.85 * k * (1 - m) + .6 * m, .1 + 1.75 * m, .16)); J.y = .72 * a; J.tl = .75 * a; J.kl = -1.35 * a; J.tr = -.25 * a; J.kr = -.8 * a; J.hx = .5 * k * (1 - m); J.cyc = 1 - a; },
@@ -408,7 +429,7 @@ export function create(canvas, maskCv, TEAM, paint) {
     if (dt > 0 && d < 2) f.sp = damp(f.sp, d / dt / (o.rate || 1), 10, dt);
     f.ph += d * 2.3;
     const toward = a => Math.atan2(wx(a.y) - wx(c.y), wz(a.x) - wz(c.x)) + Math.PI, toQ = p.role === "Q" ? 0 : toward(q), act = o.acts?.get(p.i);     // Blick nach -Z bei 0
-    let want = p.role === "D" ? (f.sp > 4.2 && !p.rush ? null : toQ) : p.role === "R" && f.sp > 1.5 && o.T > 0 ? null : p.role === "R" && o.T > .3 ? toQ : 0;
+    let want = p.role === "Q" && o.coach && f.sp > 2.5 && act?.k === "tuck" ? null : p.role === "D" ? (f.sp > 4.2 && !p.rush ? null : toQ) : p.role === "R" && f.sp > 1.5 && o.T > 0 ? null : p.role === "R" && o.T > .3 ? toQ : 0;
     if (want === null) want = d > .002 ? Math.atan2(dy, dx) : f.yaw;
     if (o.huddle) want = p.role === "D" ? Math.PI + (p.num % 3 - 1) * .6 : p.role === "Q" ? 0 : toQ;
     if (act) {
@@ -442,6 +463,7 @@ export function create(canvas, maskCv, TEAM, paint) {
   }
 
   function render(o) {
+    const fk = o.coach ? o.coach.view : ""; if (fk !== frameKind || (fk && kit !== o.coach.team)) { frameKind = fk; kit = o.coach?.team; cs = null; if (team && lw > 4) drawMask(); }
     const now = performance.now(), dt = last ? Math.min(.05, (now - last) / 1000) : 0, sdt = dt * (o.rate || 1); last = now;
     const q = o.at(S.qbp), sp = prev && dt ? Math.hypot(q.x - prev.x, q.y - prev.y) / dt : 0; prev = q;
     bob += sp * dt * 2.4;
@@ -462,25 +484,33 @@ export function create(canvas, maskCv, TEAM, paint) {
     zoom = damp(zoom, aim ? 1 : 0, aim ? 4.5 : 9, dt);
     if (aim && zoom > .02) { const Y = Math.atan2(-(wx(aim.y) - wx(q.y)), -(wz(aim.x) - wz(q.x))), k = ease(0, .7, zoom); yaw = turn(yaw, Y, 14 * k, dt); pitch = damp(pitch, Math.atan2(aim.h - .4 - cam.position.y, AD), 12 * k, dt); cam.position.y += .55 * k; cam.rotation.set(pitch, yaw, 0); }
     if (o.menu) { orbit += dt * (calm ? 0 : .07); const C = { x: wx(q.y), z: wz(q.x) - 1.2 }, a = orbit + .9, r = 9.5; cam.position.set(C.x + Math.sin(a) * r, 2.7 + Math.sin(orbit * .8) * .7, C.z + Math.cos(a) * r); cam.lookAt(C.x, 2.5, C.z); }
-    const fz = aim ? lim(2 * Math.atan(1.95 / AD) * 180 / Math.PI, 11, base) : base, fov = o.menu ? 52 : Math.exp(Math.log(cam.fov) + (Math.log(fz) - Math.log(cam.fov)) * (1 - Math.exp(-5 * dt)));
+    let cf = 0;
+    if (o.coach) {                                  // Seitenlinie oder Booth: Kamera außerhalb, folgt dem Ball
+      const c = o.coach, booth = c.view === "booth", B = o.ball && !o.huddle ? o.ball : { x: S.los - (o.huddle ? 5 : 1.5), y: S.ball[0].y }, h = o.ball && !o.huddle ? Math.min(o.h, 9) : 1.2, x = wx(B.y), z = wz(B.x);
+      const px = c.side * (edgeX + (booth ? 30 : 1.5)), pz = booth ? lim(z * .7 - 18 - (wz(S.los) - z) * .1, -104, -16) : wz(S.los) + 2.6, py = booth ? 23 : EYE + .1;
+      if (!cs || Math.abs(cs.pz - pz) > 40) cs = { x, z, h, pz }; const r = o.thrown > 0 && o.phase === "air" ? 7 : 4.5; cs.x = damp(cs.x, x, r, dt); cs.z = damp(cs.z, z, r, dt); cs.h = damp(cs.h, h, r, dt); cs.pz = damp(cs.pz, pz, booth ? 1.2 : 1.8, dt);
+      cam.position.set(px, py, cs.pz); const D = Math.max(6, Math.hypot(cs.x - px, cs.z - cs.pz)); cam.lookAt(cs.x, (booth ? .5 : .5) + cs.h * .35 - (o.card ? D * (booth ? .1 : .13) : 0), cs.z);
+      cf = lim(2 * Math.atan((booth ? o.huddle ? 11 : 15 : o.huddle ? 5.5 : 6.2) / D) * 180 / Math.PI, 18, booth ? 40 : 62) * (W < H ? 1.25 : 1);
+    }
+    const fz = cf || (aim ? lim(2 * Math.atan(1.95 / AD) * 180 / Math.PI, 11, base) : base), fov = o.menu ? 52 : Math.exp(Math.log(cam.fov) + (Math.log(fz) - Math.log(cam.fov)) * (1 - Math.exp(-5 * dt)));
     if (Math.abs(fov - cam.fov) > .01) { cam.fov = fov; cam.updateProjectionMatrix(); }
-    dome.position.copy(cam.position); sun.target.position.set(cam.position.x * .6, 0, wz(aim ? aim.x : q.x + (o.menu ? 0 : 9))); if (aim) sun.target.position.x = wx(aim.y); sun.position.copy(sun.target.position).add(v.set(-30, 60, 25));
+    dome.position.copy(cam.position); sun.target.position.set(cam.position.x * .6, 0, wz(aim ? aim.x : q.x + (o.menu ? 0 : 9))); if (aim) sun.target.position.x = wx(aim.y); if (o.coach) sun.target.position.set(cs.x, 0, cs.z); sun.position.copy(sun.target.position).add(v.set(-30, 60, 25));
     for (const f of figs) {
       let c = o.at(f.p); const D = Math.hypot(c.x - q.x, c.y - q.y);
       if (aim && f.p.role === "D" && !o.acts?.has(f.p.i) && Math.hypot(c.x - aim.x, c.y - aim.y) < 3) {       // Verteidiger vor dem Fänger rückt optisch zur Seite
         const ux = (aim.x - q.x) / AD, uy = (aim.y - q.y) / AD, s = (c.y - q.y) * ux - (c.x - q.x) * uy, want = (Math.sign(s) || 1) * Math.max(Math.abs(s), .95); f.side = damp(f.side || 0, want - s, 6, dt); c = { x: c.x - uy * f.side, y: c.y + ux * f.side };
       } else f.side = 0;
-      if (o.sack && f.p.role !== "Q" && D < 1.7 && D > .01) c = { x: q.x + (c.x - q.x) / D * 1.7, y: q.y + (c.y - q.y) / D * 1.7 };       // Abstand zum Helm
-      pose(f, q, c, dt, { T: o.T, huddle: o.huddle, acts: o.acts, eye: o.ball && o.thrown > 0 ? o.ball : null, rate: o.rate });
+      if (o.sack && !o.coach && f.p.role !== "Q" && D < 1.7 && D > .01) c = { x: q.x + (c.x - q.x) / D * 1.7, y: q.y + (c.y - q.y) / D * 1.7 };       // Abstand zum Helm
+      pose(f, q, c, dt, { T: o.T, huddle: o.huddle, acts: o.acts, eye: o.ball && o.thrown > 0 ? o.ball : null, rate: o.rate, coach: o.coach });
       const inWay = aim && zoom > .25 && D < AD - 2.5 && !o.acts?.has(f.p.i) && Math.abs(wrapA(Math.atan2(c.y - q.y, c.x - q.x) - Math.atan2(aim.y - q.y, aim.x - q.x))) < .06 + 1 / Math.max(1, D);
-      f.root.visible = f.p.role === "Q" ? !!o.menu : (D > .85 || o.sack) && !inWay;       // nicht mit der Kamera in einer Figur stecken, Sicht auf den Fang frei
+      f.root.visible = o.coach ? true : f.p.role === "Q" ? !!o.menu : (D > .85 || o.sack) && !inWay;       // nicht mit der Kamera in einer Figur stecken, Sicht auf den Fang frei
     }
 
     weather(now, dt);
 
     // Hände: halten den Ball unten im Bild, beim Wurf schwingt der rechte Arm durch
     const th = o.thrown >= 0 ? Math.min(1, o.thrown / .35) : 0, show = o.held || (o.thrown >= 0 && o.thrown < .35 && o.phase !== "pre") || (o.phase !== "pre" && o.T > .2 && o.T < .55);
-    hands.visible = show && !fall && !o.huddle; handBall.visible = o.held;
+    hands.visible = show && !fall && !o.huddle && !o.coach; handBall.visible = o.held && !o.coach;
     hands.position.set(.1, -.36 - (o.held ? 0 : .06) + Math.sin(bob * 2) * .012 * sw, -.62); hands.scale.setScalar(.85);
     hands.userData.r.position.set(-.06 * th, Math.sin(th * Math.PI) * .5, -.45 * th); hands.userData.r.rotation.x = -th * 1.3; hands.userData.l.position.y = -th * .5;
 
@@ -513,7 +543,7 @@ export function create(canvas, maskCv, TEAM, paint) {
     // Helm wippt minimal gegen die Kopfdrehung, in ganzen Spielpixeln
     const px = W / lw, ty = Math.sin(bob * 2) * 1.6 * sw, dyaw = Math.atan2(Math.sin(wy - yaw), Math.cos(wy - yaw));
     sx = damp(sx, calm ? 0 : Math.max(-5, Math.min(5, dyaw * 9)), 12, dt); sy = damp(sy, calm ? 0 : ty, 14, dt);
-    maskCv.style.transform = `translate(${Math.round(sx) * px}px,${Math.round(sy) * px}px) scale(1.05)`;
+    maskCv.style.transform = `translate(${Math.round(sx) * px}px,${Math.round(sy) * px}px) scale(1.05)`; if (o.coach) maskCv.style.transform = "none";
 
     // Bildschirmposition je Receiver für die Schilder
     const tags = new Map();
