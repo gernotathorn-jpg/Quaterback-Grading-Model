@@ -1,9 +1,10 @@
 // Regeln, Uhr und Playcalling für das ganze Spiel. Ohne DOM, getestet in game/check-match.mjs.
 import * as E from "./engine.js";
+import { TEAM } from "./venues.js";
 
 const other = (G, t) => t === (G.home || "NE") ? G.away || "KC" : G.home || "NE";
-export const NAME = { NE: "Patriots", KC: "Chiefs", LA: "Rams", BUF: "Bills", BAL: "Ravens" };
-// home/away, first: wer den Eröffnungs-Kickoff bekam, po: Playoff-Regeln (Overtime ohne Remis, beide bekommen den Ball)
+export const NAME = Object.fromEntries(Object.entries(TEAM).map(([t, q]) => [t, q.name]));
+// home/away, first: wer den Eröffnungs-Kickoff bekam, po: Playoffs (Overtime ohne Remis), both: beide bekommen in der Overtime den Ball (Playoffs ab 2022)
 const DUEL = { home: "NE", away: "KC", first: "NE", city: "Foxborough", po: false };
 const cl = (v, a, b) => Math.max(a, Math.min(b, v));
 const norm = r => Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(6.283 * r());
@@ -11,8 +12,8 @@ export const mmss = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor
 export const spotName = (G, off, yl) => yl === 50 ? "Mittellinie" : yl < 50 ? `${other(G, off)} ${yl}` : `${off} ${100 - yl}`;
 
 export function create(me, qlen = 900, rnd = Math.random, V = DUEL) {
-  const { home, away, first, po } = V, two = n => ({ [home]: n, [away]: n });
-  const G = { v: 1, gid: V.id, home, away, first, po, wx: V.wx || "clear", me, opp: other(V, me), qlen, q: 1, clock: qlen, score: two(0), to: two(3), off: null, down: 1, ytg: 10, yl: 75,
+  const { home, away, first, po, both = po } = V, two = n => ({ [home]: n, [away]: n });
+  const G = { v: 1, gid: V.id, home, away, first, po, both, wx: V.wx || "clear", me, opp: other(V, me), qlen, q: 1, clock: qlen, score: two(0), to: two(3), off: null, down: 1, ytg: 10, yl: 75,
     conv: false, ot: null, done: false, log: [], used: {}, recent: [], drives: 0, plays: two(0),
     st: { att: 0, cmp: 0, yds: 0, td: 0, int: 0, sk: 0, ru: 0, ry: 0, n: 0, x: 0, pro: 0 } };
   say(G, `Anpfiff in ${V.city}`, null);
@@ -56,20 +57,21 @@ export function advance(G, rnd = Math.random) {
     } else end(G);
   }
 }
+const both = G => G.both ?? G.po;
 const line = G => `${NAME[G.home || "NE"]} ${G.score[G.home || "NE"]}, ${NAME[G.away || "KC"]} ${G.score[G.away || "KC"]}`;
 function end(G) { if (!G.done) { G.done = true; G.conv = false; say(G, `Endstand ${line(G)}`, null, true); } }
 // Overtime Regular Season 2017/18: Touchdown entscheidet sofort, nach einem Field Goal im ersten Drive darf der Gegner antworten
-function possOver(G, td = false) { if (!G.ot) return; G.ot.poss++; if (diff(G, G.me) && ((td && !G.po) || G.ot.poss >= 2)) end(G); }
+function possOver(G, td = false) { if (!G.ot) return; G.ot.poss++; if (diff(G, G.me) && ((td && !both(G)) || G.ot.poss >= 2)) end(G); }
 
 function turnover(G, team, yl, rnd) { possOver(G); if (!G.done) start(G, team, yl); }
 function touchdown(G, team, rnd, txt) {
-  G.score[team] += 6; say(G, `Touchdown ${NAME[team]}! ${txt}`, team, true); if (!G.po) possOver(G, true); if (G.done) return;
+  G.score[team] += 6; say(G, `Touchdown ${NAME[team]}! ${txt}`, team, true); if (!both(G)) possOver(G, true); if (G.done) return;
   const d = diff(G, team), two = (G.q === 4 || (G.q > 4 && d < 0)) && [-2, -5, -10, 1, 5].includes(d);
   G.off = team;
   if (two && team === G.me) { Object.assign(G, { conv: true, down: 1, yl: 2, ytg: 2 }); return; }
   if (two) { const ok = rnd() < .47; if (ok) G.score[team] += 2; say(G, `Two-Point Conversion ${ok ? "gut" : "gestoppt"}, ${line(G)}`, team); }
   else { const ok = rnd() < .94; if (ok) G.score[team]++; say(G, `Extrapunkt ${ok ? "gut" : "daneben"}, ${line(G)}`, team); }
-  if (G.po) possOver(G);
+  if (both(G)) possOver(G);
   kickoff(G, other(G, team), rnd);
 }
 
@@ -79,7 +81,7 @@ export function play(G, r, rnd = Math.random) {
   G.plays[t]++;
   if (G.conv) {
     const ok = r.kind !== "int" && r.kind !== "inc" && r.kind !== "sack" && r.y >= G.yl;
-    if (ok) G.score[t] += 2; G.conv = false; say(G, `Two-Point Conversion ${ok ? "gut" : "gestoppt"}, ${line(G)}`, t, true); if (G.po) possOver(G); kickoff(G, o, rnd); return;
+    if (ok) G.score[t] += 2; G.conv = false; say(G, `Two-Point Conversion ${ok ? "gut" : "gestoppt"}, ${line(G)}`, t, true); if (both(G)) possOver(G); kickoff(G, o, rnd); return;
   }
   const what = { run: `Lauf ${who}, ${Y(r.y)}`, catch: `Pass auf ${who}, ${Y(r.y)}`, inc: who ? `Pass auf ${who} unvollständig` : "Ball weggeworfen", int: `Pass auf ${who} abgefangen`, sack: `Sack, ${Y(r.y)}`, scramble: `${who} läuft selbst, ${Y(r.y)}` }[r.kind];
   if (r.kind === "int") {

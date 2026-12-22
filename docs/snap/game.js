@@ -1,6 +1,7 @@
 import * as E from "./engine.js";
 import * as MT from "./match.js";
-import { TEAM, GAMES, WX, venue, bundle } from "./venues.js";
+import { TEAM, GAMES, WX, venue, bundle, dress } from "./venues.js";
+import * as SE from "./season.js";
 import { createMenu } from "./menu.js";
 
 let V3 = null;          // 3D-Ansicht, null = Draufsicht (ohne WebGL)
@@ -30,9 +31,44 @@ const me = () => store.players.find(p => p.id === store.active && !p.remote) || 
 
 // Partie einrichten: Playbook, Kader, Stadion und Wetter. Duell-Serien laufen immer neutral auf dem echten Tracking.
 function setGame(id, wx) {
+  if (id === "season") return setSeason();
+  dress();
   V = venue(id); wx = wx in WX ? wx : V.wx;
   if (game()) { M = bundle(M0, RAW, DATA[V.id], wx); LIB = M.lib; } else { V = GAMES[0]; wx = "clear"; M = M0; LIB = RAW; }
   V3?.venue(V, wx);
+}
+// ---------- Saison ----------
+const LEAGUE = {}; let L = null, NG = null;      // Ligadaten der Saison, nächstes Spiel
+const sea = () => me().season || null;
+const fetchJ = async f => { const r = await fetch(f); if (!r.ok) throw Error(f); return r.json(); };
+async function seaLoad(key) {
+  const c = SE.club(key), [d, l] = await Promise.all([DATA[c.base] || fetchJ(`games/${c.base}.json`), LEAGUE[c.y] || fetchJ(`season/${c.y}.json`)]);
+  DATA[c.base] = d; L = LEAGUE[c.y] = l;
+}
+function setSeason() {
+  const q = sea(), c = SE.club(q.key); L = LEAGUE[c.y]; NG = SE.upcoming(q, L); const n = NG || q.ln; if (!n) return;
+  V = SE.place(q, L, n); M = SE.model(M0, RAW, DATA[c.base], L, q, n); LIB = M.lib; dress(c.t, n.opp); V3?.venue(V, V.wx);
+}
+async function hub() {               // Saisonzentrale
+  clearTimeout(timer); $("say").textContent = "Saison wird geladen"; $("say").hidden = false;
+  try { await seaLoad(sea().key); } catch { $("say").hidden = true; MENU.open("title"); return MENU.note("Saisondaten konnten nicht geladen werden."); }
+  if (S) E.stopLive(S); paused = false; G = null; shot = null; store.mode = "game"; page(null); preview({ gid: "season", team: SE.club(sea().key).t });
+  MENU.open("title"); MENU.open("hub"); if (sea().champ) party();
+}
+function party() { if (!sea()?.champ || MENU.screen !== "hub") return; const q = pos(S.qbp); events.push({ k: "td", x: q.x + 5 + Math.random() * 9, y: q.y + Math.random() * 16 - 8 }); setTimeout(party, 900); }
+function kickoffSeason() {
+  const q = sea(), t = SE.club(q.key).t; store.mode = "game"; paused = false; lastEval = null; setSeason();
+  if (S) E.stopLive(S); S = null;
+  if (q.match) G = q.match;
+  else { V.first = Math.random() < .5 ? V.home : V.away; G = MT.create(t, q.len, Math.random, V); G.sea = true; q.sit = NG.i ?? NG.label; store_(); }
+  next();
+}
+function seasonEnd() {                // Ergebnis in die Saison übernehmen, genau einmal
+  const q = sea(); if (!G.saved) { G.saved = true; q.ln = NG; SE.finish(q, L, NG, [G.score[V.away], G.score[V.home]], "play", G.st); q.match = null; if (G.slow) q.slow = true; closeSeason(q); save(); ranks(); }
+}
+function closeSeason(q) {
+  if (q.stage !== "END" || q.booked) return; q.booked = true; const st = q.st;
+  (me().sea ||= []).push({ key: q.key, mode: q.mode, rec: q.rec, out: q.champ ? "TITEL" : q.out, x: st.n ? +(st.x / st.n).toFixed(3) : 0, pro: st.n ? +(st.pro / st.n).toFixed(3) : 0, td: st.td, int: st.int, yds: st.yds, slow: !!q.slow });
 }
 const dec = (q, sit, mir) => { const s = E.decode(q, sit, mir, M.roster); s.slip = M.slip; return s; };
 const proName = t => V.qb[t].replace(/^(\w)\w*/, "$1.");
@@ -169,7 +205,8 @@ function title(s = "title") {       // Hauptmenü mit Kamerafahrt durchs Stadion
 }
 function preview({ gid, wx, team }) {
   setGame(gid, wx); scene(dec(LIB.find(q => !q.run && !q.keep && q.off === (team || V.home)))); phase = "title"; T = -1; $("say").hidden = true;
-  V3?.board({ teams: [{ id: V.away, pts: 0 }, { id: V.home, pts: 0 }], clock: "15:00", q: "GAME", down: "DAY" }); bar(); sitGame(); kick();
+  const r = gid === "season" && !NG && sea().hist.at(-1), mine = r && SE.club(sea().key).t;
+  V3?.board({ teams: [V.away, V.home].map(id => ({ id, pts: r ? id === mine ? r.me : r.op : 0 })), clock: r ? "0:00" : "15:00", q: r ? "ENDE" : "GAME", down: r ? "" : "DAY" }); bar(); sitGame(); kick();
 }
 function page(p) { document.body.dataset.page = p || ""; if (p) { ranks(); scrollTo(0, 0); } else kick(); }
 function pause(on) {
@@ -196,7 +233,7 @@ function next() {
   card(`<div class="pc">${coachHead()}<p class="say">„${esc(MT.speech(G, M, C, null))}“</p><div class="btns"><button class="go" data-a="kick">${{ fg: "Field Goal", punt: "Punt", kneel: "Abknien" }[C.type]}</button></div></div>`);
   to("huddle");
 }
-const store_ = () => { me().match = G; save(); };
+const store_ = () => { if (G.sea) sea().match = G; else me().match = G; save(); };
 const coachHead = () => `<div class="hd"><b>Coach ${MT.NAME[G.me]}</b><span>${G.conv ? "Two-Point Conversion" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}, ${MT.spotName(G, G.off, G.yl)}`}</span></div>`;
 function choose(i) {
   ci = i; const c = C.list[i], q = LIB.find(p => p.id === c.id);
@@ -266,6 +303,7 @@ function booked() {
   later(next, extra || /Touchdown/.test(shot.say) ? 3400 : shot.res === "int" ? 2900 : 2000);
 }
 function theEnd() {
+  if (G.sea) return theSeasonEnd();
   const p = me(), st = G.st, win = G.score[G.me] - G.score[G.opp], R = M.real[G.me], x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0;
   if (!G.saved) {
     G.saved = true;
@@ -278,6 +316,17 @@ function theEnd() {
     <table><thead><tr><th></th><td>${esc(p.name)}</td><td>${esc(proName(G.me))}, echt</td></tr></thead>${row("Pässe", `${st.cmp}/${st.att}`, `${R.cmp}/${R.att}`)}${row("Yards", st.yds, R.yds)}${row("TD / INT", `${st.td} / ${st.int}`, `${R.td} / ${R.int}`)}${row("Sacks", st.sk, R.sk)}${row("Endstand", `${G.score[G.me]}:${G.score[G.opp]}`, `${M.real.score[G.me]}:${M.real.score[G.opp]}`)}</table>
     <p>${sgn(x)} EPA pro Attempt, ${sgn(x - pr)} zum Profi auf denselben Spielzügen.${G.slow ? " Mit Zeitlupe gespielt, daher ohne Eintrag in die Rangliste." : ""}</p>
     <div class="btns"><button class="go" data-a="new">Neues Spiel</button><button data-a="home">Hauptmenü</button></div></div>`);
+  to("end");
+}
+function theSeasonEnd() {
+  const st = G.st, win = G.score[G.me] - G.score[G.opp], x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0; seasonEnd(); const q = sea(), n = q.ln;
+  if (!S) scene(dec(LIB.find(q => q.off === G.me && !q.run)));
+  const cell = (n, v) => `<div><span>${n}</span><b>${v}</b></div>`;
+  card(`<div class="pc"><h2>${q.champ ? "Champions! " : win > 0 ? "Sieg, " : win < 0 ? "Niederlage, " : "Unentschieden, "}${G.score[G.me]}:${G.score[G.opp]}</h2><p>${esc(n.label)} gegen ${SE.the(n.opp)}</p>
+    <div class="k">${cell("Pässe", `${st.cmp}/${st.att}`)}${cell("Yards", st.yds)}${cell("TD / INT", `${st.td}/${st.int}`)}${cell("Sacks", st.sk)}</div>
+    <p>${sgn(x)} EPA pro Attempt, ${sgn(x - pr)} zum Original auf denselben Spielzügen.</p><p class="fm">${SE.MODES[q.mode].form} ${q.f} <span class="${cls(q.df)}">(${sgn(q.df, 0)})</span></p>
+    <div class="btns"><button class="go" data-a="hub">Weiter</button></div></div>`);
+  if (q.champ) for (let i = 0; i < 5; i++) setTimeout(() => { if (phase === "end") { const p = pos(S.qbp); events.push({ k: "td", x: p.x + 6 + i, y: p.y + i * 3 - 6 }); } }, i * 700);
   to("end");
 }
 let shownSec = -1;
@@ -307,7 +356,7 @@ function gamePanel() {
   const st = G.st, x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0, e = lastEval;
   el.innerHTML = `<div class="vs"><div><span>${esc(me().name)}, EPA/Attempt</span><b>${st.n ? sgn(x) : "–"}</b></div><div><span>${esc(proName(G.me))}, gleiche Plays</span><b>${st.n ? sgn(pr) : "–"}</b></div></div>
     <div class="k"><div><span>Pässe</span><b>${st.cmp}/${st.att}</b></div><div><span>Yards</span><b>${st.yds}</b></div><div><span>TD / INT</span><b>${st.td}/${st.int}</b></div><div><span>Läufe</span><b>${st.ru}, ${String(st.ry).replace("-", "−")} yd</b></div></div>
-    ${e ? `<div><h3>${esc(e.say)}: ${sgn(e.x)} EPA</h3>${e.pro == null ? "" : `<p class="note">Profi auf demselben Play ${sgn(e.pro)}</p>`}${e.opts.map(o => `<div class="row ${o.me ? "me" : ""}"><span>${esc(o.n)}<small>${pct(o.pc)} Fang</small></span>${bars(o.x, 2)}<span>${sgn(o.x)}</span></div>`).join("")}</div>` : ""}
+    ${e ? `<div><h3>${esc(e.say.replace(/!$/, ""))}: ${sgn(e.x)} EPA</h3>${e.pro == null ? "" : `<p class="note">Profi auf demselben Play ${sgn(e.pro)}</p>`}${e.opts.map(o => `<div class="row ${o.me ? "me" : ""}"><span>${esc(o.n)}<small>${pct(o.pc)} Fang</small></span>${bars(o.x, 2)}<span>${sgn(o.x)}</span></div>`).join("")}</div>` : ""}
     <div><h3>Spielverlauf</h3><ol class="log">${G.log.slice(-9).reverse().map(li).join("")}</ol></div>
     ${squad()}`;
 }
@@ -319,6 +368,7 @@ $("call").addEventListener("click", e => {
   else if (a === "kick") { const k = G.log.at(-1); MT.kick(G, M, C.type); store_(); lastEval = null; const l = G.log[G.log.indexOf(k) + 1]; shot = { kind: "kick" }; to("over"); $("say").textContent = l ? l.txt : ""; $("say").hidden = false; later(next, 1700); }
   else if (a === "fwd") defense.fwd();
   else if (a === "on") next();
+  else if (a === "hub") hub();
   else if (a === "new") { me().match = null; save(); title("new"); }
   else if (a === "home") { me().match = null; save(); title(); }
 });
@@ -359,6 +409,8 @@ function panel() {
 function ranks() {
   const gs = store.players.flatMap(p => (p.g || []).map(q => ({ ...q, name: p.name, me: p === me() }))).sort((a, b) => (b.pf - b.pa) - (a.pf - a.pa) || b.x - a.x).slice(0, 12);
   $("games").innerHTML = gs.length ? gs.map((q, i) => `<div class="row ${q.me ? "me" : ""}"><span>${i + 1}. ${esc(q.name)}<small>${venue(q.gid).title}, ${WX[q.wx] || WX.clear}</small><small>${MT.NAME[q.team]}, ${q.cmp}/${q.att}, ${q.yds} yd, ${q.td} TD, ${q.int} INT</small></span>${bars(q.x - q.pro, 1)}<span>${q.pf}:${q.pa}<small>${sgn(q.x - q.pro)}</small></span></div>`).join("") : `<p>Spiel eine Partie zu Ende, dann steht sie hier.</p>`;
+  const ss = store.players.flatMap(p => (p.sea || []).map(q => ({ ...q, name: p.name, me: p === me() }))).filter(q => SE.club(q.key)), RK = { TITEL: 5, SB: 4, CON: 3, DIV: 2, WC: 1, REG: 0 };
+  $("seas").innerHTML = ss.length ? ss.sort((a, b) => RK[b.out] - RK[a.out] || (b.x - b.pro) - (a.x - a.pro)).slice(0, 10).map((q, i) => `<div class="row ${q.me ? "me" : ""}"><span>${i + 1}. ${esc(q.name)}<small>${SE.MODES[q.mode].name}, ${TEAM[SE.club(q.key).t].name} ${SE.club(q.key).y}</small><small>${q.rec}, ${q.yds} yd, ${q.td} TD, ${q.int} INT${q.slow ? ", mit Zeitlupe" : ""}</small></span>${bars(q.x - q.pro, 1)}<span>${q.out === "TITEL" ? "Titel" : { REG: "Keine PO", WC: "Wild Card", DIV: "Divisional", CON: "Conf. Final", SB: "Finale" }[q.out]}</span></div>`).join("") : `<p>Spiel eine Saison zu Ende, dann steht sie hier.</p>`;
   const rows = store.players.map(p => ({ p, st: stats(p) })).filter(o => o.st.n).map(o => ({ name: o.p.name, me: o.p === me(), n: o.st.n, x: o.st.x, d: o.st.x - o.st.pro }));
   rows.push({ name: "Profi (Brady, Smith)", n: SN.length, x: mean(SN.map(s => pro[s.id].x)), d: 0 });
   rows.sort((a, b) => b.d - a.d);
@@ -415,7 +467,7 @@ function paint(g, k, X, Y, off, deff) {
   const l = X(E.WIDTH), r = X(0);
   for (let x = 10; x < 110; x += 5) { g.fillStyle = (x / 5) % 2 ? "#2a7c40" : "#257239"; g.fillRect(l, Y(x + 5), r - l, 5 * k + 1); }
   for (const [x, t] of [[110, deff], [0, off]]) {
-    g.fillStyle = t === "LA" ? TEAM[t].shirt : TEAM[t].trim; g.fillRect(l, Y(x + 10), r - l, 10 * k);
+    g.fillStyle = TEAM[t].end || TEAM[t].trim; g.fillRect(l, Y(x + 10), r - l, 10 * k);
     g.save(); g.fillStyle = "#ffffffd0"; g.font = `${7 * k}px "Jersey 15", monospace`; g.textAlign = "center"; g.textBaseline = "middle";
     g.translate(X(E.WIDTH / 2), Y(x + 5)); g.fillText(TEAM[t].name, 0, 0); g.restore();
   }
@@ -687,10 +739,16 @@ $("menuB").onclick = () => pause(true);
 for (const b of document.querySelectorAll("[data-page-back]")) b.onclick = () => page(null);
 document.addEventListener("visibilitychange", () => { if (document.hidden && ["live", "air", "carry"].includes(phase)) pause(true); });
 const API = {
-  me, players: () => store.players.filter(p => !p.remote), duel: () => !game(), last: () => ({ gid: store.gid, wx: store.wx }), settings: opt, page, preview, continueGame: () => { store.mode = "game"; enter(); }, resume: () => pause(false), home: () => title(),
+  me, players: () => store.players.filter(p => !p.remote), duel: () => !game(), inSeason: () => !!G?.sea, last: () => ({ gid: store.gid, wx: store.wx }), settings: opt, page, preview, continueGame: () => { store.mode = "game"; enter(); }, resume: () => pause(false), home: () => title(),
+  // Saison
+  season: () => { const q = sea(); return q && { ...q, club: SE.club(q.key) }; }, openSeason: hub, playSeason: kickoffSeason, league: () => L, next: () => NG,
+  seasonLine() { const q = sea(); if (!q) return ""; const c = SE.club(q.key); return `${TEAM[c.t].name} ${c.y}, ${SE.MODES[q.mode].name}${q.champ ? ", Champion" : q.stage === "END" ? ", beendet" : q.stage !== "REG" ? `, ${SE.ROUND[q.stage]}` : `, Woche ${q.week}`}`; },
+  async startSeason(key, mode, len) { try { await seaLoad(key); } catch { title("club"); return MENU.note("Saisondaten konnten nicht geladen werden. Bitte noch einmal versuchen."); } me().season = SE.create(key, mode, len, L); save(); hub(); },
+  simSeason(how) { const q = sea(); q.ln = NG; q.match = null; SE.simMine(q, L, NG, how); closeSeason(q); save(); ranks(); setSeason(); preview({ gid: "season", team: SE.club(q.key).t }); },
+  dropSeason() { me().season = null; save(); title(); },
   running() { const m = me().match; if (!m || m.done) return ""; const v = venue(m.gid), h = m.home || "NE", a = m.away || "KC"; return `${TEAM[a].name} ${m.score[a]}, ${TEAM[h].name} ${m.score[h]}, ${m.q > 4 ? "Overtime" : m.q + ". Viertel"} ${MT.mmss(m.clock)}`; },
   qb(gid, t) { const n = venue(gid).qb[t]; return Object.values(DATA[gid]?.roster || {}).find(p => p.n === n)?.a; },
-  squad: gid => { setGame(gid, V.id === gid ? store.wx : ""); return squad(true); },
+  squad: gid => { if (gid === "season") return squad(true); setGame(gid, V.id === gid ? store.wx : ""); return squad(true); },
   series: () => [1, 2, 3, 4, 5].map(n => { const l = SN.filter(s => s.series === n), d = l.filter(s => s.id in me().r); return { n, all: l.length, done: d.length, d: sgn(mean(d.map(s => me().r[s.id] - pro[s.id].x))) }; }),
   set(k, v) { store.set = { ...store.set, [k]: v }; save(); applySet(); if (!S) return; draw(); },
   newGame(o) { store.mode = "game"; store.gid = o.gid; store.wx = o.wx || ""; setGame(o.gid, o.wx); G = MT.create(o.team, o.len, Math.random, { ...V, wx: o.wx || V.wx }); lastEval = null; if (S) E.stopLive(S); S = null; paused = false; store_(); next(); },

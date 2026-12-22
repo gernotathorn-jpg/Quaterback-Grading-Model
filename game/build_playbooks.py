@@ -4,9 +4,10 @@ Fuer KC @ NE 2017 gibt es echtes Tracking (snaps.json). Fuer andere Spiele ist k
 Spielzug, Personal, Ziel, Air Yards und Raumgewinn sind echt (nflverse), die Laufwege leiht sich jeder
 Spielzug vom aehnlichsten getrackten Spielzug (Feld "tpl"), gespiegelt und in der Tiefe gestreckt.
 
-Aufruf nach build_game.py:  python game/build_playbooks.py [cache-ordner]
+Aufruf nach build_game.py:  python game/build_playbooks.py [cache-ordner] [partie ...]
 """
 import json
+import sys
 
 import numpy as np
 import pandas as pd
@@ -14,7 +15,9 @@ from sklearn.linear_model import LogisticRegression
 
 from build_game import MODEL_YEARS, NFLV, OUT, get, pass_features, pbp
 
-GAMES = {"2017_01_KC_NE": 2017, "2018_11_KC_LA": 2018, "2024_20_BAL_BUF": 2024}
+GAMES = {"2017_01_KC_NE": 2017, "2018_11_KC_LA": 2018, "2024_20_BAL_BUF": 2024,
+         # nur Playbooks fuer den Saisonmodus
+         "2017_21_PHI_NE": 2017, "2020_18_CHI_NO": 2020, "2021_11_PIT_LAC": 2021, "2022_17_CAR_TB": 2022, "2022_19_SEA_SF": 2022}
 # 40-Yard-Zeiten ausserhalb der Combine-Datei (Pro Day bzw. College-Angabe)
 FORTY = {"Tyreek Hill": 4.29, "Lamar Jackson": 4.34}
 OFF = {"WR": "WR", "TE": "TE", "RB": "RB", "FB": "RB", "HB": "RB"}
@@ -264,11 +267,13 @@ if __name__ == "__main__":
     T = [template_info(s) for s in raw]
     wx = weather_model()
     for gid, year in GAMES.items():
+        if len(sys.argv) > 2 and gid not in sys.argv[2:]:
+            continue
         df = pbp(year)
         a = attributes(year, df)
         g = df[df.game_id == gid]
         f = g.iloc[0]
-        plays = None if year == 2017 else playbook(gid, year, df, a, T)
+        plays = None if gid == "2017_01_KC_NE" else playbook(gid, year, df, a, T)
         dn = df[df.pass_oe.notna() & (df.season_type == "REG")]
         roster = {}
         part = nv("pbp_participation", f"pbp_participation_{year}")
@@ -277,7 +282,7 @@ if __name__ == "__main__":
         for i in seen:
             if i in a.index and a.num[i] == a.num[i] and a.grp[i] in NEED:
                 roster[f"{a.team[i]}-{int(a.num[i])}"] = dict(n=a["name"][i], p=str(a.pos[i]), g=a.grp[i], a=card(a, i))
-        o = dict(id=gid, wx=wx, temp=int(f.temp), wind=int(f.wind) if f.wind == f.wind else 0, sky=str(f.weather).split(" Temp")[0],
+        o = dict(id=gid, wx=wx, temp=int(f.temp) if f.temp == f.temp else 70, wind=int(f.wind) if f.wind == f.wind else 0, sky=str(f.weather).split(" Temp")[0],
                  real=real_lines(df, gid), tilt={t: round(float(dn[dn.posteam == t].pass_oe.mean()) / 100, 3) for t in (f.home_team, f.away_team)},
                  roster=dict(sorted(roster.items())))
         dump = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"))

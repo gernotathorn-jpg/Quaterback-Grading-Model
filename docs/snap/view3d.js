@@ -87,7 +87,7 @@ export function create(canvas, maskCv, TEAM, paint) {
   const screen = new THREE.Scene(), flatCam = new THREE.Camera(), quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post2); quad.frustumCulled = false; screen.add(quad);
   const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(70, 1, .08, 400);
   cam.rotation.order = "YXZ"; scene.add(cam);
-  const SKY = { clear: ["#050b1c", "#1c3154", "#40577a", 70, 230], cloud: ["#0d131f", "#2a3547", "#4b5a6e", 60, 210], rain: ["#0b1018", "#222c39", "#3c4856", 34, 150], snow: ["#1a2230", "#46526a", "#7f8ca3", 26, 135] }, skies = {};
+  const SKY = { clear: ["#050b1c", "#1c3154", "#40577a", 70, 230], cloud: ["#0d131f", "#2a3547", "#4b5a6e", 60, 210], rain: ["#0b1018", "#222c39", "#3c4856", 34, 150], snow: ["#1a2230", "#46526a", "#7f8ca3", 26, 135], dome: ["#10141c", "#1a202c", "#2b3342", 90, 260] }, skies = {};
   const sky = k => skies[k] ||= canvasTex(64, 128, (g, w, h) => {
     const q = g.createLinearGradient(0, 0, 0, h), c = SKY[k]; q.addColorStop(0, c[0]); q.addColorStop(.32, c[1]); q.addColorStop(.52, c[2]); q.addColorStop(1, c[2]); g.fillStyle = q; g.fillRect(0, 0, w, h);
   });
@@ -150,12 +150,20 @@ export function create(canvas, maskCv, TEAM, paint) {
     }
   };
   stand(150, -37, -60, Math.PI / 2); stand(150, 37, -60, -Math.PI / 2); stand(76, 0, -134, 0); stand(76, 0, 14, Math.PI);
-  const glow = new THREE.MeshBasicMaterial({ color: "#fffbe8", fog: false }), steel = lam({ color: "#7d8894" });
+  const masts = [], glow = new THREE.MeshBasicMaterial({ color: "#fffbe8", fog: false }), steel = lam({ color: "#7d8894" });
   const halo = new THREE.SpriteMaterial({ map: canvasTex(64, 64, g => { const q = g.createRadialGradient(32, 32, 2, 32, 32, 32); q.addColorStop(0, "#fff8dcc0"); q.addColorStop(1, "#fff8dc00"); g.fillStyle = q; g.fillRect(0, 0, 64, 64); }), blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
   for (const x of [-68, 68]) for (const z of [15, -60, -135]) {
     const p = new THREE.Mesh(box(1.3, 46, 1.3), steel); p.position.set(x, 23, z); scene.add(p);
     const b = new THREE.Mesh(new THREE.BoxGeometry(12, 5, .6), glow); b.position.set(x * .98, 47, z); b.lookAt(0, 0, -60); scene.add(b);
-    const s = new THREE.Sprite(halo); s.position.copy(b.position); s.scale.setScalar(34); scene.add(s);
+    const s = new THREE.Sprite(halo); s.position.copy(b.position); s.scale.setScalar(34); scene.add(s); masts.push(p, b, s);
+  }
+  // Hallendach: Träger, Bahnen und Lichtbänder
+  const roof = new THREE.Group(); roof.visible = false; scene.add(roof); {
+    const skin = canvasTex(64, 64, (g, w, h) => { g.fillStyle = "#1c222e"; g.fillRect(0, 0, w, h); g.fillStyle = "#262e3d"; for (let i = 0; i < 64; i += 16) g.fillRect(i, 0, 2, h); g.fillStyle = "#313b4d"; g.fillRect(0, 0, w, 3); }); skin.wrapS = skin.wrapT = THREE.RepeatWrapping; skin.repeat.set(9, 12);
+    const lid = new THREE.Mesh(new THREE.PlaneGeometry(200, 250), new THREE.MeshBasicMaterial({ map: skin, fog: false })); lid.rotation.x = Math.PI / 2; lid.position.set(0, 66, -60); roof.add(lid);
+    const beam = new THREE.MeshBasicMaterial({ color: "#3d495e", fog: false }), add = (g, m, x, y, z) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); roof.add(o); };
+    for (let z = 40; z >= -160; z -= 25) { add(box(200, 3, 1.6), beam, 0, 63, z); for (const x of [-46, -16, 16, 46]) add(box(13, .8, 1.6), glow, x, 60.8, z); }
+    for (const [w, d, x, z] of [[1, 250, -92, -60], [1, 250, 92, -60], [200, 1, 0, -180], [200, 1, 0, 60]]) add(box(w, 46, d), new THREE.MeshBasicMaterial({ color: "#1a202c", fog: false }), x, 45, z);
   }
   const post = lam({ color: "#ffd21f", emissive: "#5a4800" });
   for (const z of [0, -120]) {
@@ -240,10 +248,10 @@ export function create(canvas, maskCv, TEAM, paint) {
   function venue(V, kind) {
     sky0.kind = kind; sky0.cold = V.temp < 3 || kind === "snow";
     const c = SKY[kind]; dome.material.map = sky(kind); dome.material.needsUpdate = true; stars.visible = kind === "clear"; sidelines(V); scene.fog = new THREE.Fog(c[2], c[3], c[4]);
-    hemi.intensity = kind === "snow" ? 1.9 : kind === "rain" ? 1.35 : 1.7; sun.intensity = { clear: 2, cloud: 1.6, rain: 1.2, snow: 1.5 }[kind];
-    rain.visible = splash.visible = kind === "rain"; snow.visible = kind === "snow"; clouds.visible = kind !== "clear"; cloudMat.color.set(kind === "snow" ? "#8b97aa" : kind === "rain" ? "#3d4755" : "#6d7a8e");
+    hemi.intensity = kind === "snow" ? 1.9 : kind === "rain" ? 1.35 : 1.7; sun.intensity = { clear: 2, cloud: 1.6, rain: 1.2, snow: 1.5, dome: 1.7 }[kind]; roof.visible = kind === "dome"; city.visible = kind !== "dome"; for (const m of masts) m.visible = kind !== "dome";
+    rain.visible = splash.visible = kind === "rain"; snow.visible = kind === "snow"; clouds.visible = kind !== "clear" && kind !== "dome"; cloudMat.color.set(kind === "snow" ? "#8b97aa" : kind === "rain" ? "#3d4755" : "#6d7a8e");
     around.color.set(kind === "snow" ? "#b9c6cf" : kind === "rain" ? "#123f20" : "#1b5a2e");
-    if (crowd.userData.home !== V.home) { crowd.userData.home = V.home; people(V.crowd)(crowd.image.getContext("2d"), 512, 256); for (const t of [crowd, ...crowdMaps]) t.needsUpdate = true; for (const [m, hi] of walls) m.color.set(V.crowd[hi]); }
+    if (crowd.userData.home !== V.crowd.join()) { crowd.userData.home = V.crowd.join(); people(V.crowd)(crowd.image.getContext("2d"), 512, 256); for (const t of [crowd, ...crowdMaps]) t.needsUpdate = true; for (const [m, hi] of walls) m.color.set(V.crowd[hi]); }
   }
   const wrap = (v, c, s) => c + ((v - c) % s + s * 1.5) % s - s / 2;
   function weather(now, dt) {
@@ -278,16 +286,17 @@ export function create(canvas, maskCv, TEAM, paint) {
 
   // ---- Spieler ----
   const geos = {}, numbers = new Map();
-  for (const t in TEAM) geos[t] = { body: bodyGeo(TEAM[t]), thigh: thighGeo(TEAM[t]), shin: shinGeo(TEAM[t]), skin: SKIN.map(s => ({ head: headGeo(TEAM[t], s), upper: upperGeo(TEAM[t], s), fore: foreGeo(TEAM[t], s) })) };
+  // Trikots je Team und Farbe, erst bei Bedarf gebaut
+  const wear = t => geos[t + TEAM[t].shirt] ||= { body: bodyGeo(TEAM[t]), thigh: thighGeo(TEAM[t]), shin: shinGeo(TEAM[t]), skin: SKIN.map(s => ({ head: headGeo(TEAM[t], s), upper: upperGeo(TEAM[t], s), fore: foreGeo(TEAM[t], s) })) };
   const numGeo = new THREE.PlaneGeometry(.46, .38), shadowGeo = new THREE.CircleGeometry(.62, 20);
   const shadowMat = new THREE.MeshBasicMaterial({ map: canvasTex(64, 64, g => { const q = g.createRadialGradient(32, 32, 4, 32, 32, 32); q.addColorStop(0, "#000000b0"); q.addColorStop(1, "#00000000"); g.fillStyle = q; g.fillRect(0, 0, 64, 64); }), transparent: true, depthWrite: false });
   function numMat(team, n) {
-    const k = team + n;
+    const k = team + TEAM[team].num + n;
     if (!numbers.has(k)) numbers.set(k, lam({ transparent: true, map: canvasTex(128, 104, (g, w, h) => { g.font = "124px \"Jersey 15\", monospace"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineWidth = 8; g.strokeStyle = TEAM[team].edge; g.strokeText(n, w / 2, h / 2 + 6); g.fillStyle = TEAM[team].num; g.fillText(n, w / 2, h / 2 + 6); }) }));
     return numbers.get(k);
   }
   function figure(p, team) {
-    const root = new THREE.Group(), tip = new THREE.Group(), up = new THREE.Group(), G = geos[team], K = G.skin[p.num % SKIN.length]; root.rotation.order = tip.rotation.order = up.rotation.order = "YXZ"; root.add(tip); tip.add(up);
+    const root = new THREE.Group(), tip = new THREE.Group(), up = new THREE.Group(), G = wear(team), K = G.skin[p.num % SKIN.length]; root.rotation.order = tip.rotation.order = up.rotation.order = "YXZ"; root.add(tip); tip.add(up);
     const mesh = (g, to, x, y, z = 0) => { const m = new THREE.Mesh(g, skinMat); m.position.set(x, y, z); m.castShadow = true; to.add(m); return m; };
     mesh(G.body, up, 0, 0);
     const f = { p, root, tip, up, head: mesh(K.head, up, 0, .7), team, ph: p.num, yaw: p.role === "D" ? Math.PI : 0, sp: 0, j: null, hands: [] };
