@@ -36,4 +36,14 @@ const strat = {
 };
 for (const [k, g] of Object.entries(strat)) console.log("  " + k.padEnd(30), f(avg(S.map(g))));
 console.log("  Halten nach Profi-Wurf bis Sack (s), Mittel", f(avg(S.filter(s => !s.sack).map(s => E.sackTime(s) - s.relT))));
+// Freier QB: stehen bleiben, ausweichen; Zeit bis zum Sack und Wert des offensten Receivers
+for (const [n, st] of Object.entries({ "Stick unberührt": [0, 0], "nach vorn": [1, 0], "zurück": [-1, 0], "Rollout rechts": [0, 1], "Rollout links": [0, -1] })) {
+  const hold = [], val = [];
+  for (const s of S) {
+    E.startLive(s); let t = 0, x = null;
+    while (!E.step(s, t, 1 / 60, ...(t > 1 ? st : [0, 0]))) { t += 1 / 60; if (x === null && t >= 2.5) x = E.options(m, s, t).sort((a, b) => b.sep - a.sep)[0].x; }
+    hold.push(t); val.push(x ?? E.evalSack(m, s, t).x); E.stopLive(s);
+  }
+  console.log("  " + n.padEnd(18), "Sack nach", f(avg(hold)), "s; Wurf bei 2,5 s:", f(avg(val)));
+}
 if (![...pro.map(p => p.x)].every(Number.isFinite)) throw Error("NaN");

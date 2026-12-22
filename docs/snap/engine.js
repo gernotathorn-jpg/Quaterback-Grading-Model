@@ -4,6 +4,7 @@
 export const HZ = 10, WIDTH = 160 / 3;
 const TD = 6.97, SAFETY = -3.2;       // Safety: 2 Punkte plus Ballverlust
 const BALL_V = 19;                    // mittlere Ballgeschwindigkeit, yd/s
+const POCKET = 4.5;                   // halbe Breite der Pocket, yd
 const MAX_AIR = 62;                   // Wurfweite, yd
 export const MIN_T = 0.7;             // frühester Wurf nach dem Snap, s
 
@@ -66,9 +67,58 @@ function prepare(s) {
   }
 }
 
+// ---- Freier QB ----
+// Solange der Stick unberührt bleibt, folgt der QB dem Original. Danach steuert ihn der Spieler,
+// und Line und Pass Rush verschieben sich mit begrenztem Tempo zu ihm hin.
+const QB_V = 5, QB_A = 16;
+export function startLive(s) {
+  s.live = { free: false, x: 0, y: 0, vx: 0, vy: 0 };
+  for (const p of s.players) if (p.role === "L" || p.rush) p.off = { x: 0, y: 0 };
+}
+export const stopLive = s => { s.live = null; };
+// fwd/right: Stick in Feldrichtung, Betrag bis 1. Rückgabe true = Sack.
+export function step(s, t, dt, fwd, right) {
+  const L = s.live, f = Math.min(s.snap + t * HZ, s.rel), real = lerpPath(s.qbp.path, f), late = t - s.relT;
+  if (!L.free && t > 0.3 && Math.hypot(fwd, right) > 0.15) {
+    const q = at(s, s.qbp, t), v = vel(s.qbp.path, f);
+    Object.assign(L, { free: true, x: q.x, y: q.y, vx: v.x, vy: v.y });
+  }
+  if (L.free) {
+    const ax = fwd * QB_V * (fwd < 0 ? 0.6 : 1) - L.vx, ay = -right * QB_V - L.vy, a = Math.hypot(ax, ay), k = a ? Math.min(1, QB_A * dt / a) : 0;
+    L.vx += ax * k; L.vy += ay * k; L.x += L.vx * dt; L.y += L.vy * dt;
+    for (const p of s.players) if (p.role === "L") {       // nicht durch die eigene Line laufen
+      const o = at(s, p, t), d = Math.hypot(L.x - o.x, L.y - o.y);
+      if (d < 0.8 && d > 0.01) { L.x = o.x + (L.x - o.x) / d * 0.8; L.y = o.y + (L.y - o.y) / d * 0.8; }
+    }
+    L.x = clamp(L.x, 0.5, s.los - 0.6); L.y = clamp(L.y, 0.5, WIDTH - 0.5);
+  }
+  const q = at(s, s.qbp, t);
+  let near = 99;
+  for (const p of s.players) {
+    if (!p.off) continue;
+    const o = at(s, p, t), d = hyp(o, q);
+    let wx, wy, v;
+    if (p.rush && late > 0) {
+      const go = Math.max(0, d - 0.6) / (d || 1); wx = (q.x - o.x) * go; wy = (q.y - o.y) * go; v = Math.min(7, 3.2 + 2 * late);
+    } else {
+      const c = clamp(1.15 - hyp(lerpPath(p.path, f), real) / 10, 0, 1);
+      wx = (q.x - real.x) * c - p.off.x; wy = (q.y - real.y) * c - p.off.y; v = p.rush ? 4.2 : 3.4;
+    }
+    const w = Math.hypot(wx, wy), k = w ? Math.min(1, v * dt / w) : 0;
+    p.off.x += wx * k; p.off.y += wy * k;
+    if (p.rush) near = Math.min(near, hyp(at(s, p, t), q));
+  }
+  if (s.sack && !L.free && late >= 0) return true;
+  return (late > 0.3 && near < 1.1) || (L.free && t > 0.8 && near < 0.95) || late > 5;
+}
+
 // Position von Spieler p, t Sekunden nach dem Snap (kontrafaktische Welt ab dem echten Wurf).
 export function at(s, p, t) {
   const f = s.snap + t * HZ;
+  if (s.live) {
+    if (p === s.qbp && s.live.free) return { x: s.live.x, y: s.live.y };
+    if (p.off) { const b = lerpPath(p.path, Math.min(f, s.rel)); return { x: b.x + p.off.x, y: b.y + p.off.y }; }
+  }
   if (f <= s.rel) return lerpPath(p.path, f);
   if (p.role === "R") {                         // Routen bleiben echt bis zur Ankunft des Balls
     const end = Math.max(s.arr, s.rel);
@@ -146,7 +196,8 @@ export function evalThrow(m, s, r, t) {
   }
   const con = sig((CAL.sepMid - sep) / CAL.sepW), press = pressureDist(s, t);
   const pr = sig((CAL.prMid - press) / CAL.prW);
-  const X = [1, ay, Math.max(ay - 15, 0), Math.min(ay, 0), con, pr, con * ay / 10];
+  const outside = +(Math.abs(q.y - s.ball[0].y) > POCKET);
+  const X = [1, ay, Math.max(ay - 15, 0), Math.min(ay, 0), con, pr, con * ay / 10, outside];
   const extra = ds.slice(1).filter(v => v < 2.2).length;
   const lin = (w, k, o) => sig(X.reduce((a, v, i) => a + v * w[i], o) + extra * EXTRA[k] + (lane ? LANE[k] : 0));
   let pc = lin(m.comp, "comp", open), pi = lin(m.int, "int", -open);
@@ -163,7 +214,7 @@ export function evalThrow(m, s, r, t) {
   const eC = vals.reduce((a, v) => a + v, 0) / vals.length;
   const spot = clamp(s.yl - air, -10, 99);
   const eInt = -ep(m, 1, 10, spot <= 0 ? 80 : 100 - spot), eInc = epAfter(m, s, 0), e0 = epBefore(m, s);
-  return { r, t, tf, from: q, to: c, dist, ay: air, sep: raw, con, press, pr, lane, extra, out, pc, pi, yac,
+  return { r, t, tf, from: q, to: c, dist, ay: air, outside: !!outside, sep: raw, con, press, pr, lane, extra, out, pc, pi, yac,
     eC: eC - e0, eInt: eInt - e0, eInc: eInc - e0, x: pc * eC + pi * eInt + (1 - pc - pi) * eInc - e0 };
 }
 export const evalAway = (m, s) => epAfter(m, s, 0) - epBefore(m, s);

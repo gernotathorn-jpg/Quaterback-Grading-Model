@@ -62,14 +62,14 @@ def ep_grid(df):
     return grid
 
 
-def pass_features(ay, contested, pressure):
+def pass_features(ay, contested, pressure, outside):
     deep = np.maximum(ay - 15, 0)
     short = np.minimum(ay, 0)
-    return np.column_stack([ay, deep, short, contested, pressure, contested * ay / 10])
+    return np.column_stack([ay, deep, short, contested, pressure, contested * ay / 10, outside])
 
 
 def pass_model():
-    """Completion, INT und YAC nach Air Yards, Contested (FTN) und Druck (Participation)."""
+    """Completion, INT und YAC nach Air Yards, Contested, Out of Pocket (FTN) und Druck (Participation)."""
     parts = []
     for y in MODEL_YEARS:
         f = pd.read_parquet(get(f"{NFLV}ftn_charting/ftn_charting_{y}.parquet"))
@@ -82,7 +82,8 @@ def pass_model():
     p = p[(p.pass_attempt == 1) & (p.sack != 1) & p.air_yards.notna() & p.was_pressure.notna()
           & ~p.is_throw_away.eq(True) & p.receiver_player_id.notna() & (p.two_point_attempt != 1)]
     con, pr = p.is_contested_ball.eq(True).astype(float), p.was_pressure.eq(True).astype(float)
-    X = pass_features(p.air_yards.to_numpy(float), con.to_numpy(), pr.to_numpy())
+    oop = p.is_qb_out_of_pocket.eq(True).astype(float)
+    X = pass_features(p.air_yards.to_numpy(float), con.to_numpy(), pr.to_numpy(), oop.to_numpy())
     out = {}
     for name, y in [("comp", p.complete_pass), ("int", p.interception)]:
         m = LogisticRegression(max_iter=2000).fit(X, y)

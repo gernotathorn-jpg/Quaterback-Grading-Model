@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Snap gegen den Profi</title>
-<meta name="claude:search" content="Ein Quarterback-Spiel auf Deutsch: echte NFL-Snaps aus Chiefs gegen Patriots 2017 laufen als Draufsicht mit allen 22 Spielern, man wählt per Klick oder Zahlentaste den Receiver. Jeder Wurf wird in Expected Points bewertet und mit Tom Brady oder Alex Smith verglichen. Mit Rangliste für mehrere Spieler. Football-Simulator, QB-Trainer, EPA-Quiz.">
+<meta name="claude:search" content="Ein Quarterback-Spiel auf Deutsch in 3D aus der First-Person-Sicht: echte NFL-Snaps aus Chiefs gegen Patriots 2017 laufen mit allen 22 Spielern, man bewegt den QB per Joystick in der Pocket und wirft per Klick oder Zahlentaste. Jeder Wurf wird in Expected Points bewertet und mit Tom Brady oder Alex Smith verglichen. Mit Rangliste für mehrere Spieler. Football-Simulator, QB-Trainer, EPA-Quiz.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;700&family=Saira:wght@400;600&display=swap">
 <style>
@@ -32,6 +32,11 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-acti
 #bar{position:absolute;left:0;right:0;bottom:12px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding:0 10px}
 #bar button{padding:6px 12px;box-shadow:0 2px 0 #0006}
 #bar .go{font:700 24px/1 var(--head);min-height:56px;padding:8px 32px}
+#stage[data-phase=live]{user-select:none;-webkit-user-select:none}#stage[data-phase=live] #cv{touch-action:none}
+#joy{position:absolute;left:18px;bottom:18px;width:132px;height:132px;border-radius:50%;background:#0b140f99;border:2px solid #ffffff90;touch-action:none;cursor:grab;display:none;-webkit-tap-highlight-color:transparent}
+#joy i{position:absolute;inset:34px;border-radius:50%;background:radial-gradient(circle at 38% 32%,#a65a2e,#6d3415);border:2px solid #fff;pointer-events:none}
+#stage[data-phase=pre] #joy,#stage[data-phase=live] #joy{display:block}
+#stage[data-phase=live] #bar,#stage[data-phase=pre] #bar{left:160px;right:12px;padding:0}#stage[data-phase=live] #bar{justify-content:flex-end}
 aside{background:var(--bg);padding:20px;display:flex;flex-direction:column;gap:16px;overflow:auto;max-height:max(440px,min(82vh,820px))}
 .vs{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px}
 .vs span,.k span{color:var(--mute);font-size:14px;display:block}
@@ -60,7 +65,7 @@ textarea{width:100%;min-height:76px;font:14px/1.4 ui-monospace,monospace;border-
 label{font-weight:600;font-size:15px}
 a{color:inherit}
 @media(max-width:899px){#game{grid-template-columns:minmax(0,1fr)}#stage{height:66vh}aside{max-height:none}.two{grid-template-columns:minmax(0,1fr)}header h1{font-size:28px}}
-@media(max-width:480px){header select{max-width:160px}#bar button{padding:6px 9px;font-size:15px}#sit{font-size:15px;padding:6px 10px}#sit b{font-size:20px}}
+@media(max-width:480px){header select{max-width:160px}#bar button{padding:6px 9px;font-size:15px}#stage[data-phase=live] #bar span{display:none}#stage[data-phase=live] #bar button{width:52px;height:52px;font:700 22px/1 var(--head)}#stage[data-phase=live] #bar{max-width:176px;left:auto}#sit{font-size:15px;padding:6px 10px}#sit b{font-size:20px}}
 </style>
 </head>
 <body>
@@ -74,8 +79,8 @@ a{color:inherit}
 </header>
 <div id="game">
   <div id="stage">
-    <canvas id="cv" role="img" aria-label="Spielfeld von oben"></canvas>
-    <div id="sit"></div><div id="say" role="status">Snaps werden geladen</div><div id="bar"></div>
+    <canvas id="gl"></canvas><canvas id="cv" role="img" aria-label="Blick des Quarterbacks aufs Feld"></canvas>
+    <div id="sit"></div><div id="say" role="status">Snaps werden geladen</div><div id="joy" role="application" aria-label="Joystick: Quarterback bewegen, auch mit WASD"><i></i></div><div id="bar"></div>
   </div>
   <aside id="panel" aria-live="polite"></aside>
 </div>
@@ -106,8 +111,8 @@ a{color:inherit}
     <div class="note" style="max-width:none;columns:2 340px;column-gap:48px;font-size:15px">
       <p>Die Bewegungen sind echte Trackingdaten (10 Bilder pro Sekunde) aus Chiefs @ Patriots vom 7. September 2017, dem Spiel, das die NFL in ihrem offenen Big-Data-Bowl-Archiv bereitstellt.</p><br>
       <p>Im Moment deines Wurfs berechnet das Modell Fangpunkt, Abstand zum Verteidiger, Wurfbahn und Druck. Daraus folgen die Chancen auf Fang und Interception. Jeder Ausgang hat einen Expected-Points-Wert; der gewichtete Schnitt minus die EP vor dem Snap ist deine EPA. Der Profi wird mit derselben Formel bewertet. Der Ausgang auf dem Feld wird gewürfelt und ändert die Wertung nicht.</p><br>
-      <p>Fang- und INT-Modell stammen aus rund 54.000 Pässen (2022 bis 2024), das EP-Modell aus nflfastR. Bis zum echten Wurf ist alles Original. Danach laufen die Routen echt weiter, die Coverage und der Pass Rush werden simuliert. Wie stark Abstand und zusätzliche Verteidiger wirken, ist teils gesetzt.</p><br>
-      <p>Du siehst das Feld von oben, der Profi nicht. Besser als Brady heißt hier: bessere Wahl mit besserer Sicht.</p><br>
+      <p>Fang- und INT-Modell stammen aus rund 54.000 Pässen (2022 bis 2024), das EP-Modell aus nflfastR. Bis zum echten Wurf ist alles Original. Danach laufen die Routen echt weiter, die Coverage und der Pass Rush werden simuliert. Bewegst du den QB selbst, folgen dir Line und Pass Rush ab diesem Moment. Würfe von außerhalb der Pocket bewertet das Modell wie solche Würfe in echten Spielen. Wie stark Abstand und zusätzliche Verteidiger wirken, ist teils gesetzt.</p><br>
+      <p>Du spielst aus dem Helm des QB, bekommst aber Hilfen, die der Profi nicht hat: Die Schilder zeigen jeden Receiver auch durch die Line hindurch, und kein Wurf misslingt technisch.</p><br>
       <p>Quellen: <a href="https://github.com/nfl-football-ops/Big-Data-Bowl">NFL Big Data Bowl</a>, <a href="https://github.com/nflverse/nflverse-data">nflverse</a>, FTN Data.</p>
     </div>
   </section>

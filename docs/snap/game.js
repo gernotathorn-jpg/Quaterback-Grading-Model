@@ -1,5 +1,7 @@
 import * as E from "./engine.js";
 
+let V3 = null;          // 3D-Ansicht, null = Draufsicht (ohne WebGL)
+
 const $ = id => document.getElementById(id);
 const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const sgn = (v, d = 2) => (v < -0.5 / 10 ** d ? "−" : "+") + Math.abs(v).toFixed(d).replace(".", ",");
@@ -24,7 +26,8 @@ function save() {
 const me = () => store.players.find(p => p.id === store.active && !p.remote) || store.players.find(p => !p.remote);
 
 // ---------- Zustand ----------
-let M, SN, pro = {}, S, phase = "load", T = 0, last = 0, speed = 1, shot = null, view = null, sackT = 0, timer = 0;
+let M, SN, pro = {}, S, phase = "load", T = 0, last = 0, speed = 1, shot = null, view = null, timer = 0, sackAt = 0;
+const stick = { x: 0, y: 0 }, keys = new Set();
 
 const serieSnaps = n => SN.filter(s => s.series === n);
 function nextSnap() {
@@ -35,7 +38,9 @@ function nextSnap() {
 }
 function load(s) {
   clearTimeout(timer);
-  S = s; phase = "pre"; T = -s.snap / E.HZ; shot = null; view = null; sackT = E.sackTime(s);
+  if (S) E.stopLive(S);
+  S = s; phase = "pre"; T = -s.snap / E.HZ; shot = null; view = null; E.startLive(s); keys.clear();
+  V3?.load(s);
   $("say").hidden = true;
   const ort = s.yl === 50 ? "50" : s.yl < 50 ? `${s.deff} ${s.yl}` : `${s.off} ${100 - s.yl}`;
   $("sit").innerHTML = `<b>${s.down}. &amp; ${s.ytg >= s.yl ? "Goal" : s.ytg} an der ${ort}</b>${s.off} ${s.so} : ${s.sd} ${s.deff}, ${s.q}. Viertel ${esc(s.clock)}`;
@@ -44,15 +49,16 @@ function load(s) {
 function bar() {
   const b = $("bar");
   if (phase === "pre") b.innerHTML = `<button class="go" id="snapB">Snap</button>`;
-  else if (phase === "live") b.innerHTML = S.recv.map((r, i) => `<button data-r="${i}">${i + 1} ${esc(r.name)}</button>`).join("") + `<button data-r="w">W Wegwerfen</button>`;
+  else if (phase === "live") b.innerHTML = S.recv.map((r, i) => `<button data-r="${i}" aria-label="Wurf auf ${esc(r.name)}">${i + 1}<span> ${esc(r.name)}</span></button>`).join("") + `<button data-r="w" aria-label="Wegwerfen">X<span> Wegwerfen</span></button>`;
   else if (phase === "done") b.innerHTML = `<button id="orig">Original ansehen</button><button class="go" id="nextB">Nächster Snap</button>`;
   else if (phase === "orig") b.innerHTML = `<button id="back">Zurück zur Auswertung</button>`;
   else b.innerHTML = "";
+  $("stage").dataset.phase = phase;
 }
 function snap() {
   if (phase !== "pre") return;
   speed = +$("tempo").value;
-  phase = "live"; T = Math.max(T, -0.4); last = 0; bar(); kick();
+  phase = "live"; T = Math.max(T, -0.4); last = 0; bar(); panel(); kick();
 }
 function release(k) {
   if (phase !== "live" || T < E.MIN_T) return;
@@ -71,8 +77,8 @@ function sacked() {
   finish({ kind: "sack", t: T, x: k.x, epa: k.x, say: `Sack, ${k.y} Yards`.replace("-", "−") });
 }
 function finish(o) {
-  shot = o; phase = "over"; bar();
-  shot.opts = E.options(M, S, Math.max(E.MIN_T, Math.min(o.t, sackT - 0.05)));
+  shot = o; phase = "over"; sackAt = performance.now(); bar();
+  shot.opts = E.options(M, S, Math.max(E.MIN_T, o.kind === "sack" ? o.t - 0.3 : o.t));
   const p = me(), first = !(S.id in p.r) && !p.seen.includes(S.id);
   shot.counts = first && speed === 1;
   if (shot.counts) p.r[S.id] = Math.round(o.x * 1000) / 1000;
@@ -97,9 +103,9 @@ function panel() {
   if (phase !== "done") {
     const st = stats(p), again = S.id in p.r || p.seen.includes(S.id);
     el.innerHTML = `<div><h2>${esc(S.qb.replace(".", ". "))}</h2><p>${TEAM[S.off].name} im Angriff, Snap ${list.indexOf(S) + 1} von ${list.length} in Serie ${store.serie}</p></div>
-      <p>${again ? "Diesen Snap kennst du schon. Er zählt nicht noch einmal." : "Lies die Coverage, dann Snap. Wirf, bevor die Pocket fällt: Receiver anklicken oder seine Zahl drücken. Der Ball wird automatisch in den Lauf gespielt."}</p>
+      <p>${again ? "Diesen Snap kennst du schon. Er zählt nicht noch einmal." : "Lies die Coverage, dann Snap. Weich dem Druck mit dem Joystick aus und wirf: Receiver antippen oder seine Zahl drücken. Der Ball wird automatisch in den Lauf gespielt."}</p>
       <div class="vs"><div><span>${esc(p.name)}, EPA/Attempt</span><b>${st.n ? sgn(st.x) : "–"}</b></div><div><span>Profi, gleiche Snaps</span><b>${st.n ? sgn(st.pro) : "–"}</b></div></div>
-      <p class="note">${n} von ${list.length} Snaps der Serie gewertet. Leertaste: Snap, 1 bis ${S.recv.length}: Wurf, W: wegwerfen.</p>`;
+      <p class="note">${n} von ${list.length} Snaps der Serie gewertet. Leertaste: Snap, 1 bis ${S.recv.length}: Wurf, X: wegwerfen, WASD oder Pfeile: laufen. Maus an den Rand oder Wischen: umsehen.</p>`;
     return;
   }
   const P = pro[S.id], d = shot.x - P.x, v = shot.v, tgt = P.kind === "throw" ? S.players[S.target].name : null;
@@ -142,7 +148,7 @@ const cv = $("cv"), g = cv.getContext("2d");
 let W = 0, H = 0;
 function size() {
   const d = Math.min(devicePixelRatio || 1, 2); W = cv.clientWidth; H = cv.clientHeight;
-  cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); view = null; kick();
+  cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); view = null; V3?.size(W, H); kick();
 }
 function pos(p) {
   if (phase === "orig") { const a = p.path; return a[Math.max(0, Math.min(a.length - 1, Math.round((S.snap + T * E.HZ))))]; }
@@ -158,14 +164,14 @@ function camera(P, snapTo) {
   view = !view || snapTo ? tgt : { k: view.k + (k - view.k) * .08, base: view.base + (lo - view.base) * .08 };
 }
 const X = y => W / 2 - (y - E.WIDTH / 2) * view.k, Y = x => H - (W < 600 ? 116 : 70) - (x - view.base) * view.k;
-function field() {
-  const k = view.k, l = X(E.WIDTH), r = X(0);
-  g.fillStyle = "#174f28"; g.fillRect(0, 0, W, H);
+// Feld mit Linien, Zahlen und Endzonen; auch als Textur für die 3D-Ansicht
+function paint(g, k, X, Y, off, deff) {
+  const l = X(E.WIDTH), r = X(0);
   for (let x = 10; x < 110; x += 5) { g.fillStyle = (x / 5) % 2 ? "#2a7c40" : "#257239"; g.fillRect(l, Y(x + 5), r - l, 5 * k + 1); }
-  for (const [x, t] of [[110, S.deff], [0, S.off]]) {
+  for (const [x, t] of [[110, deff], [0, off]]) {
     g.fillStyle = TEAM[t].trim; g.fillRect(l, Y(x + 10), r - l, 10 * k);
     g.save(); g.fillStyle = "#ffffffd0"; g.font = `700 ${6 * k}px Saira Condensed, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle";
-    g.translate(W / 2, Y(x + 5)); g.fillText(TEAM[t].name, 0, 0); g.restore();
+    g.translate(X(E.WIDTH / 2), Y(x + 5)); g.fillText(TEAM[t].name, 0, 0); g.restore();
   }
   g.strokeStyle = "#ffffffb0"; g.lineWidth = Math.max(1, .15 * k); g.strokeRect(l, Y(120), r - l, 120 * k);
   g.beginPath();
@@ -178,6 +184,11 @@ function field() {
   for (let x = 20; x <= 100; x += 10) for (const y of [8, E.WIDTH - 8]) {
     g.save(); g.translate(X(y), Y(x)); g.rotate(y < 20 ? -Math.PI / 2 : Math.PI / 2); g.fillText(50 - Math.abs(x - 60), 0, 0); g.restore();
   }
+}
+function field() {
+  const k = view.k, l = X(E.WIDTH), r = X(0);
+  g.fillStyle = "#174f28"; g.fillRect(0, 0, W, H);
+  paint(g, k, X, Y, S.off, S.deff);
   const line = (x, c) => { g.fillStyle = c; g.fillRect(l, Y(x) - Math.max(1.5, .14 * k), r - l, Math.max(3, .28 * k)); };
   line(S.los, "#2f7bff"); if (S.ytg < S.yl) line(S.los + S.ytg, "#ffd21f");
 }
@@ -213,6 +224,7 @@ function throwLine(a, b, c, dash) {
 let live = [];
 function draw() {
   if (!S || !W) return;
+  if (V3 && phase !== "done") return draw3d();
   live = S.players.map(p => {
     const c = pos(p), old = p.shown || c, dx = c.x - old.x, dy = c.y - old.y;
     p.shown = { x: c.x, y: c.y, a: old.a ?? (p.role === "D" ? Math.PI : 0) };
@@ -244,22 +256,71 @@ function draw() {
     }
   }
 }
+// Blick aus dem Helm: WebGL zeichnet die Szene, dieses Canvas die Schilder darüber
+const look = { x: 0, drag: null };
+function draw3d() {
+  const at = p => pos(p), v = shot?.v, o = phase === "orig";
+  let b = null, h = 0, held = false;
+  if (o) {
+    const f = Math.max(0, Math.min(S.ball.length - 1, S.snap + T * E.HZ)), i = Math.floor(f), n = S.ball[Math.min(i + 1, S.ball.length - 1)], a = S.ball[i];
+    b = { x: a.x + (n.x - a.x) * (f - i), y: a.y + (n.y - a.y) * (f - i) };
+    const u = (f - S.rel) / Math.max(1, S.arr - S.rel), tf = (S.arr - S.rel) / E.HZ;
+    held = f > S.snap + 5 && f < S.rel && !S.sack || (S.sack && f > S.snap + 5);
+    h = u > 0 && u < 1 && !S.sack ? 2 * (1 - u) + 1.3 * u + 10.7 * tf * tf / 2 * u * (1 - u) : u >= 1 ? 1.2 : 1.1;
+  } else if (phase === "air" || (phase === "over" && v)) {
+    const u = Math.min(1, (T - v.t) / v.tf);
+    b = { x: v.from.x + (v.to.x - v.from.x) * u, y: v.from.y + (v.to.y - v.from.y) * u };
+    h = 2 * (1 - u) + 1.3 * u + 10.7 * v.tf * v.tf / 2 * u * (1 - u);
+    if (phase === "over" && shot.res === "inc") h = .15;
+  } else if (T < .5) {
+    const u = Math.max(0, T / .5), q = at(S.qbp), y0 = S.ball[S.snap].y;
+    b = { x: S.los + (q.x + .5 - S.los) * u, y: y0 + (q.y - y0) * u }; h = .2 + 1.1 * u;
+  } else held = phase === "live" || shot?.kind === "sack";
+  const tags = V3.render({ phase, T, at, ball: b, h, held, look: look.x, sinceEnd: performance.now() - sackAt,
+    sack: phase === "over" && shot.kind === "sack", target: v ? v.r : o && T > S.relT && S.target != null ? S.players[S.target] : null, thrown: v && phase !== "live" ? T - v.t : o ? T - S.relT : -1 });
+  g.clearRect(0, 0, W, H);
+  const list = o ? (S.target != null ? [S.players[S.target]] : []) : S.recv;
+  list.forEach((r, i) => {
+    const q = tags.get(r.i), txt = o ? r.name : String(i + 1), hot = o || v?.r === r;
+    live[r.i] = q;
+    if (q.side) edge(q.side, q.sy, txt, hot); else label(q.sx, q.sy, txt, hot);
+  });
+}
+function label(x, y, txt, hot) {
+  g.font = "700 19px Saira Condensed, sans-serif"; const w = Math.max(26, g.measureText(txt).width + 14);
+  g.fillStyle = "#0008"; g.beginPath(); g.roundRect(x - w / 2 - 2, y - 14, w + 4, 30, 14); g.fill();
+  g.fillStyle = hot ? "#ffd21f" : "#fff"; g.beginPath(); g.roundRect(x - w / 2, y - 13, w, 26, 13); g.fill();
+  g.fillStyle = "#11211a"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(txt, x, y + 1);
+}
+function edge(side, y, txt, hot) {      // Receiver außerhalb des Blickfelds
+  const x = side < 0 ? 26 : W - 26; label(x + side * -6, y, txt, hot);
+  g.fillStyle = hot ? "#ffd21f" : "#fff"; g.beginPath(); g.moveTo(x + side * 20, y); g.lineTo(x + side * 11, y - 7); g.lineTo(x + side * 11, y + 7); g.fill();
+}
+function move(dt) {
+  let x = stick.x, y = stick.y;
+  if (keys.has("l")) x--; if (keys.has("r")) x++; if (keys.has("u")) y++; if (keys.has("d")) y--;
+  const n = Math.max(1, Math.hypot(x, y)), a = V3 ? V3.yaw() : 0; x /= n; y /= n;
+  return E.step(S, T, dt, y * Math.cos(a) - x * Math.sin(a), y * Math.sin(a) + x * Math.cos(a));   // Stick relativ zur Blickrichtung
+}
 let raf = 0;
 function kick() { if (!raf) raf = requestAnimationFrame(frame); }
 function frame(now) {
   raf = 0;
   const run = phase === "live" || phase === "air" || phase === "orig" || (phase === "pre" && T < -0.4);
+  let out = false;
   if (run) {
+    const t0 = T;
     T += last ? Math.min(.05, (now - last) / 1000) * (phase === "orig" || phase === "pre" ? 1 : speed) : 0; last = now;
     if (phase === "pre") T = Math.min(T, -0.4);
-    if (phase === "live" && T >= sackT) sacked();
+    if (phase === "live") out = move(T - t0);
+    if (out) sacked();
     else if (phase === "air" && T >= shot.t + shot.v.tf) finish(shot);
     else if (phase === "orig" && S.snap + T * E.HZ >= S.ball.length + 4) { back(); return; }
   } else last = 0;
   draw();
-  if (run) kick();
+  if (run || (V3 && phase !== "done" && phase !== "load" && onScreen)) kick();
 }
-function original() { phase = "orig"; T = -0.6; last = 0; view = null; bar(); kick(); }
+function original() { phase = "orig"; T = -0.6; V3?.load(S); last = 0; view = null; bar(); kick(); }
 function back() { phase = "done"; view = null; bar(); kick(); }
 
 // ---------- Eingaben ----------
@@ -272,18 +333,66 @@ $("bar").addEventListener("pointerdown", e => { const b = e.target.closest("[dat
 cv.addEventListener("pointerdown", e => {
   if (phase !== "live") return;
   const b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
-  let best = -1, bd = 60;
-  S.recv.forEach((r, i) => { const o = live[r.i], d = Math.min(Math.hypot(X(o.y) - x, Y(o.x) - y), Math.hypot(X(o.y) - x, Y(o.x) - 25 - y)); if (d < bd) { bd = d; best = i; } });
-  if (best >= 0) release(best);
+  if (V3 && e.pointerType !== "mouse") { look.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: look.x, far: false }; cv.setPointerCapture(e.pointerId); }
+  else pick(x, y);
 });
+function pick(x, y) {
+  let best = -1, bd = V3 ? 70 : 60;
+  S.recv.forEach((r, i) => {
+    const o = live[r.i]; if (!o) return;
+    const d = V3 ? (o.side ? Math.hypot((o.side < 0 ? 26 : W - 26) - x, o.sy - y) : Math.min(Math.hypot(o.sx - x, o.sy - y), Math.hypot(o.sx - x, o.by - y)))
+      : Math.min(Math.hypot(X(o.y) - x, Y(o.x) - y), Math.hypot(X(o.y) - x, Y(o.x) - 25 - y));
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (best >= 0) release(best);
+}
+cv.addEventListener("pointermove", e => {
+  const d = look.drag;
+  if (d && d.id === e.pointerId) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) d.far = true;
+    if (d.far) look.x = Math.max(-1, Math.min(1, d.x0 - (e.clientX - d.x) / W * 2));
+  }
+});
+cv.addEventListener("pointerup", e => {
+  const d = look.drag; if (!d || d.id !== e.pointerId) return;
+  look.drag = null; if (d.far) return;
+  const b = cv.getBoundingClientRect(); pick(e.clientX - b.left, e.clientY - b.top);
+});
+cv.addEventListener("pointercancel", () => { look.drag = null; });
+$("stage").addEventListener("pointermove", e => {       // Maus: Mitte ist ruhig, zum Rand dreht der Kopf mit
+  if (e.pointerType !== "mouse" || e.target.closest("#joy")) return;
+  const b = cv.getBoundingClientRect(), u = (e.clientX - b.left) / W * 2 - 1;
+  look.x = Math.sign(u) * Math.max(0, Math.abs(u) - .3) / .7;
+});
+$("stage").addEventListener("pointerleave", e => { if (e.pointerType === "mouse") look.x = 0; });
+
+// ---------- Joystick ----------
+const joy = $("joy"), knob = joy.firstElementChild;
+let jid = null;
+function joyMove(e) {
+  const b = joy.getBoundingClientRect(), R = b.width / 2 - 14; let x = (e.clientX - b.left - b.width / 2) / R, y = (e.clientY - b.top - b.height / 2) / R;
+  const n = Math.max(1, Math.hypot(x, y)); x /= n; y /= n; stick.x = x; stick.y = -y;
+  knob.style.transform = `translate(${x * R * .8}px,${y * R * .8}px)`;
+}
+joy.addEventListener("pointerdown", e => { jid = e.pointerId; joy.setPointerCapture(jid); e.preventDefault(); joyMove(e); });
+joy.addEventListener("pointermove", e => { if (e.pointerId === jid) joyMove(e); });
+for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) joy.addEventListener(t, () => { jid = null; stick.x = stick.y = 0; knob.style.transform = ""; });
+const DIR = { KeyW: "u", ArrowUp: "u", KeyS: "d", ArrowDown: "d", KeyA: "l", ArrowLeft: "l", KeyD: "r", ArrowRight: "r" };
+addEventListener("keyup", e => keys.delete(DIR[e.code]));
+addEventListener("blur", () => keys.clear());
+let onScreen = true;
+new IntersectionObserver(l => { onScreen = l.at(-1).isIntersecting; if (onScreen) kick(); }).observe($("stage"));
 addEventListener("keydown", e => {
+  if (DIR[e.code] && (phase === "live" || phase === "pre") && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (phase === "live" || onScreen && e.code.startsWith("Key")) { keys.add(DIR[e.code]); e.preventDefault(); return; }
+  }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code === "Space" || e.key === "Enter") {
     if (e.target.tagName === "BUTTON" && !e.target.closest("#bar") || e.target.tagName === "A") return;
     if (phase === "pre") snap(); else if (phase === "done") nextSnap(); else if (phase === "orig") back(); else if (phase === "load") return;
     e.preventDefault();
   } else if (/^[1-9]$/.test(e.key)) release(+e.key - 1);
-  else if (e.key.toLowerCase() === "w") release("w");
+  else if (e.key.toLowerCase() === "x") release("w");
 });
 const busy = () => ["live", "air", "over"].includes(phase);
 $("who").onchange = e => { store.active = e.target.value; save(); S = null; nextSnap(); ranks(); };
@@ -332,6 +441,8 @@ async function start(hot) {
     M = m; SN = raw.map(E.decode);
     for (const s of SN) pro[s.id] = { ...E.evalPro(M, s), off: s.off };
   } catch { $("say").textContent = "Daten konnten nicht geladen werden. Bitte neu laden."; return; }
+  try { V3 = (await import("./view3d.js")).create($("gl"), TEAM, paint); }
+  catch (e) { console.warn("Keine 3D-Ansicht, Draufsicht aktiv", e); $("gl").hidden = true; }
   selects(); new ResizeObserver(size).observe(cv); nextSnap(); ranks();
   document.fonts?.ready.then(kick);
 }
