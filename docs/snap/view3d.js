@@ -27,24 +27,23 @@ function merge(parts) {
 }
 const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
 const SKIN = ["#8a5a3c", "#5f3b26", "#c58f6b", "#70462e"];
-const PANTS = { NE: "#c3cad1", KC: "#d5152f" }, MASK = { NE: "#c8102e", KC: "#f2f2ee" };
 
 // Klotzfigur mit großem Helm, blickt nach -Z, Füße bei y = 0
-function bodyGeo(team, c) {
+function bodyGeo(c) {
   const dark = "#1a120e";
   return merge([
     [box(.62, .5, .36), c.shirt, [0, 1.18, 0]],
     [box(1.02, .26, .44), c.shirt, [0, 1.42, 0]],                                             // Schulterpolster
     [box(1.04, .07, .46), c.trim, [0, 1.3, 0]],
-    [box(.54, .2, .34), PANTS[team], [0, .87, 0]],
+    [box(.54, .2, .34), c.pants, [0, .87, 0]],
     [box(.5, .4, .54), c.helm, [0, 1.8, .03]], [box(.4, .1, .42), c.helm, [0, 2.04, .03]],       // Helm
-    [box(.1, .09, .56), c.shirt, [0, 2.07, .03]],
+    [box(.1, .09, .56), c.stripe || c.shirt, [0, 2.07, .03]],
     [box(.38, .22, .04), dark, [0, 1.76, -.25]], [box(.3, .12, .03), "#b07a55", [0, 1.7, -.262]],
-    [box(.46, .045, .07), MASK[team], [0, 1.72, -.3]], [box(.42, .045, .07), MASK[team], [0, 1.62, -.3]], [box(.045, .16, .07), MASK[team], [0, 1.66, -.31]],
+    [box(.46, .045, .07), c.mask, [0, 1.72, -.3]], [box(.42, .045, .07), c.mask, [0, 1.62, -.3]], [box(.045, .16, .07), c.mask, [0, 1.66, -.31]],
   ]);
 }
-const legGeo = (team, c) => merge([
-  [box(.24, .46, .26), PANTS[team], [0, -.2, 0]], [box(.19, .32, .2), c.trim, [0, -.58, .01]], [box(.21, .12, .36), "#f4f4f4", [0, -.8, -.06]]]);
+const legGeo = c => merge([
+  [box(.24, .46, .26), c.pants, [0, -.2, 0]], [box(.19, .32, .2), c.trim, [0, -.58, .01]], [box(.21, .12, .36), "#f4f4f4", [0, -.8, -.06]]]);
 const armGeo = (c, skin) => merge([
   [box(.21, .26, .24), c.shirt, [0, -.08, 0]], [box(.22, .06, .25), c.trim, [0, -.2, 0]], [box(.16, .34, .17), skin, [0, -.38, -.02]], [box(.19, .15, .19), "#f4f4f4", [0, -.6, -.04]]]);
 
@@ -81,9 +80,12 @@ export function create(canvas, maskCv, TEAM, paint) {
   const screen = new THREE.Scene(), flatCam = new THREE.Camera(), quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post2); quad.frustumCulled = false; screen.add(quad);
   const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(70, 1, .08, 400);
   cam.rotation.order = "YXZ"; scene.add(cam);
-  scene.background = canvasTex(4, 64, (g, w, h) => { const q = g.createLinearGradient(0, 0, 0, h); q.addColorStop(0, "#050b1c"); q.addColorStop(.6, "#1c3154"); q.addColorStop(1, "#40577a"); g.fillStyle = q; g.fillRect(0, 0, w, h); });
+  const SKY = { clear: ["#050b1c", "#1c3154", "#40577a", 70, 230], cloud: ["#0d131f", "#2a3547", "#4b5a6e", 60, 210], rain: ["#0b1018", "#222c39", "#3c4856", 34, 150], snow: ["#1a2230", "#46526a", "#7f8ca3", 26, 135] }, skies = {};
+  const sky = k => skies[k] ||= canvasTex(64, 128, (g, w, h) => {
+    const q = g.createLinearGradient(0, 0, 0, h), c = SKY[k]; q.addColorStop(0, c[0]); q.addColorStop(.6, c[1]); q.addColorStop(1, c[2]); g.fillStyle = q; g.fillRect(0, 0, w, h);
+  });
   scene.fog = new THREE.Fog("#2a4060", 70, 230);
-  scene.add(new THREE.HemisphereLight("#dfe9ff", "#3d6b45", 1.7));
+  const hemi = new THREE.HemisphereLight("#dfe9ff", "#3d6b45", 1.7); scene.add(hemi);
   const sun = new THREE.DirectionalLight("#fff6e0", 2); sun.position.set(-30, 60, 25); scene.add(sun);
   const lam = o => new THREE.MeshLambertMaterial(o), skinMat = lam({ vertexColors: true });
 
@@ -91,38 +93,45 @@ export function create(canvas, maskCv, TEAM, paint) {
   const fieldMat = new THREE.MeshLambertMaterial(), turf = new Map();
   const maxTex = Math.min(2048, R.capabilities.maxTextureSize);
   function fieldTex(off, deff) {
-    if (!turf.has(off)) {
+    const id = off + deff + sky0.kind;
+    if (!turf.has(id)) {
       const k = maxTex / 120, t = canvasTex(Math.round(WIDTH * k), maxTex, (g, w, h) => {
         paint(g, k, y => w - y * k, x => h - x * k, off, deff);
         for (let i = 0; i < 9000; i++) { g.fillStyle = i % 2 ? "#0d3f1c38" : "#9fe0a82a"; g.fillRect(Math.floor(Math.random() * w / 6) * 6, Math.floor(Math.random() * h / 6) * 6, 6, 6); }
+        const blot = (n, f, r) => { for (let i = 0; i < n; i++) { const x = Math.random() * w, y = Math.random() * h, R = r * (.4 + Math.random()); g.fillStyle = f; for (let j = 0; j < R * R / 6; j++) g.fillRect(Math.floor((x + (Math.random() + Math.random() - 1) * R * 1.6) / 6) * 6, Math.floor((y + (Math.random() + Math.random() - 1) * R) / 6) * 6, 6, 6); } };
+        if (sky0.kind === "snow") { blot(900, "#eef3fa55", 26); blot(260, "#ffffff90", 34); }       // Schnee liegt in Flecken, Linien bleiben lesbar
+        if (sky0.kind === "rain") { g.fillStyle = "#04140c50"; g.fillRect(0, 0, w, h); blot(160, "#9db8c838", 24); }
       });
-      t.anisotropy = R.capabilities.getMaxAnisotropy(); turf.set(off, t);
+      t.anisotropy = R.capabilities.getMaxAnisotropy(); if (turf.size > 5) { const [k, o] = turf.entries().next().value; o.dispose(); turf.delete(k); }
+      turf.set(id, t);
     }
-    return turf.get(off);
+    return turf.get(id);
   }
   const flat = (w, d, mat, x, y, z) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat); m.rotation.x = -Math.PI / 2; m.position.set(x, y, z); scene.add(m); return m; };
-  flat(120, 190, lam({ color: "#1b5a2e" }), 0, -.05, -60);
+  const around = lam({ color: "#1b5a2e" }); flat(120, 190, around, 0, -.05, -60);
   flat(WIDTH, 120, fieldMat, 0, 0, -60);
   for (const s of [-1, 1]) flat(2, 120, lam({ color: "#f4f4f4" }), s * (WIDTH / 2 + 1), .005, -60);
   const strip = c => { const m = flat(WIDTH, .22, new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: .85 }), 0, .015, 0); return m; };
   const losLine = strip("#2f7bff"), ytgLine = strip("#ffd21f");
 
   // ---- Stadion ----
-  const crowd = canvasTex(512, 256, (g, w, h) => {
+  const crowdMaps = [], walls = [];
+  const people = ([a, b, c]) => (g, w, h) => {
     g.fillStyle = "#101a2b"; g.fillRect(0, 0, w, h);
-    const cs = ["#14284b", "#c8102e", "#d9dde2", "#24406f", "#8d99a8", "#5b3a28", "#b98563"];
+    const cs = [a, b, c, a, "#8d99a8", "#5b3a28", "#b98563"];
     for (let y = 0; y < h; y += 16) for (let x = (y / 16 % 2) * 6; x < w; x += 12) if (Math.random() < .9) {
       g.fillStyle = cs[Math.floor(Math.random() * 5)]; g.fillRect(x, y + 6, 10, 9); g.fillStyle = cs[5 + Math.floor(Math.random() * 2)]; g.fillRect(x + 2, y, 6, 6);
     }
-  });
+  };
+  const crowd = canvasTex(512, 256, people(["#14284b", "#c8102e", "#d9dde2"]));
   crowd.wrapS = crowd.wrapT = THREE.RepeatWrapping;
   const stand = (len, x, z, ry) => {
     const o = new THREE.Group(); o.position.set(x, 0, z); o.rotation.y = ry; scene.add(o);
     for (const [y, d, z0, a] of [[1.4, 24, 0, .5], [15.5, 26, -24, .68]]) {
-      const t = crowd.clone(); t.repeat.set(len / 26, d / 13); t.needsUpdate = true;
+      const t = crowd.clone(); t.repeat.set(len / 26, d / 13); t.needsUpdate = true; crowdMaps.push(t);
       const m = new THREE.Mesh(new THREE.PlaneGeometry(len, d), lam({ map: t, emissive: "#30343c" })), g = new THREE.Group();
       m.position.y = d / 2; g.add(m); g.position.set(0, y, z0); g.rotation.x = -(Math.PI / 2 - a); o.add(g);
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(len, y > 5 ? 2.2 : 1.5, .3), lam({ color: y > 5 ? "#c8102e" : "#14284b" })); wall.position.set(0, y - .7, z0 + .2); o.add(wall);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(len, y > 5 ? 2.2 : 1.5, .3), lam({ color: y > 5 ? "#c8102e" : "#14284b" })); walls.push([wall.material, +(y > 5)]); wall.position.set(0, y - .7, z0 + .2); o.add(wall);
     }
   };
   stand(150, -37, -60, Math.PI / 2); stand(150, 37, -60, -Math.PI / 2); stand(76, 0, -134, 0); stand(76, 0, 14, Math.PI);
@@ -139,14 +148,69 @@ export function create(canvas, maskCv, TEAM, paint) {
     rod(.16, 3.4, 0, 1.7); rod(.1, 6.2, 0, 3.4, Math.PI / 2); rod(.08, 11, -3.1, 8.8); rod(.08, 11, 3.1, 8.8);
   }
 
+  // ---- Wetter ----
+  // Tropfen und Flocken leben in einem Kasten um die Kamera und werden an den Rändern umgesetzt
+  const sky0 = { kind: "clear", cold: false }, N = matchMedia("(max-width: 600px)").matches ? 500 : 900, BX = 26, BY = 13, seeds = Float32Array.from({ length: N * 4 }, Math.random);
+  const rainGeo = new THREE.BufferGeometry(), snowGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(N * 6), 3)); snowGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+  const rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: "#b9cfe6", transparent: true, opacity: .6, fog: false, depthWrite: false }));
+  const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({ color: "#ffffff", size: .13, fog: false, transparent: true, depthWrite: false }));
+  const splash = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(240), 3)), new THREE.PointsMaterial({ color: "#cfe0f0", size: .09, depthWrite: false }));
+  for (const o of [rain, snow, splash]) { o.frustumCulled = false; o.visible = false; scene.add(o); }
+  const cloudMat = new THREE.MeshBasicMaterial({ color: "#6d7a8e", fog: false, transparent: true, opacity: .75 }), clouds = new THREE.Group(); scene.add(clouds);
+  for (let i = 0; i < 11; i++) {                 // Klotzwolken ziehen über das Stadion
+    const c = new THREE.Group(), n = 3 + i % 3; for (let j = 0; j < n; j++) { const m = new THREE.Mesh(box(18 + (i * 7 + j * 11) % 16, 4 + (i + j) % 3 * 2, 10), cloudMat); m.position.set(j * 13 - n * 6, (j % 2) * 3, (j % 3) * 4); c.add(m); }
+    c.position.set((i * 67) % 320 - 160, 62 + (i * 13) % 26, 60 - (i * 41) % 290); clouds.add(c);
+  }
+  const breathTex = canvasTex(16, 16, g => { g.fillStyle = "#ffffff"; for (const [x, y, w] of [[4, 5, 8], [2, 7, 12], [5, 3, 5], [6, 11, 6]]) g.fillRect(x, y, w, 3); });
+  const puffs = Array.from({ length: 14 }, () => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: breathTex, transparent: true, opacity: 0, depthWrite: false })); s.visible = false; scene.add(s); return s; });
+  function venue(V, kind) {
+    sky0.kind = kind; sky0.cold = V.temp < 3 || kind === "snow";
+    const c = SKY[kind]; scene.background = sky(kind); scene.fog = new THREE.Fog(c[2], c[3], c[4]);
+    hemi.intensity = kind === "snow" ? 1.9 : kind === "rain" ? 1.35 : 1.7; sun.intensity = { clear: 2, cloud: 1.6, rain: 1.2, snow: 1.5 }[kind];
+    rain.visible = splash.visible = kind === "rain"; snow.visible = kind === "snow"; clouds.visible = kind !== "clear"; cloudMat.color.set(kind === "snow" ? "#8b97aa" : kind === "rain" ? "#3d4755" : "#6d7a8e");
+    around.color.set(kind === "snow" ? "#b9c6cf" : kind === "rain" ? "#123f20" : "#1b5a2e");
+    if (crowd.userData.home !== V.home) { crowd.userData.home = V.home; people(V.crowd)(crowd.image.getContext("2d"), 512, 256); for (const t of [crowd, ...crowdMaps]) t.needsUpdate = true; for (const [m, hi] of walls) m.color.set(V.crowd[hi]); }
+  }
+  const wrap = (v, c, s) => c + ((v - c) % s + s * 1.5) % s - s / 2;
+  function weather(now, dt) {
+    const t = calm ? now / 4000 : now / 1000, C = cam.position;
+    if (rain.visible) {
+      const p = rainGeo.attributes.position.array;
+      for (let i = 0; i < N; i++) {
+        const x = wrap(seeds[i * 4] * BX + t * 1.6, C.x, BX), z = wrap(seeds[i * 4 + 2] * BX, C.z, BX), y = BY - (seeds[i * 4 + 1] * BY + t * (15 + seeds[i * 4 + 3] * 5)) % BY, L = .38 + seeds[i * 4 + 3] * .3;
+        p.set([x, y, z, x - .1 * L, y + L, z], i * 6);
+      }
+      rainGeo.attributes.position.needsUpdate = true;
+      const q = splash.geometry.attributes.position.array; for (let i = 0; i < 80; i++) if (Math.random() < dt * 9 || !q[i * 3]) q.set([C.x + (Math.random() - .5) * 18, .05, C.z - Math.random() * 14 + 2], i * 3);
+      splash.geometry.attributes.position.needsUpdate = true;
+    }
+    if (snow.visible) {
+      const p = snowGeo.attributes.position.array;
+      for (let i = 0; i < N; i++) {
+        const a = seeds[i * 4 + 3] * 6.28, x = wrap(seeds[i * 4] * BX + t * .9 + Math.sin(t * .9 + a) * .6, C.x, BX), z = wrap(seeds[i * 4 + 2] * BX + Math.cos(t * .7 + a) * .5, C.z, BX);
+        p.set([x, Math.hypot(x - C.x, z - C.z) < 2.2 ? -9 : BY - (seeds[i * 4 + 1] * BY + t * (1.1 + seeds[i * 4 + 3] * .9)) % BY, z], i * 3);
+      }
+      snowGeo.attributes.position.needsUpdate = true;
+    }
+    if (clouds.visible) clouds.position.x = (t * 1.1) % 60 - 30;
+    // Atem in der Kälte: kleine Wolken vor den nächsten Helmen
+    const near = sky0.cold ? figs.filter(f => f.root.visible).sort((a, b) => a.root.position.distanceToSquared(C) - b.root.position.distanceToSquared(C)) : [];
+    puffs.forEach((s, i) => {
+      const f = near[i]; s.visible = !!f; if (!f) return;
+      const u = (t * .45 + f.p.num * .37) % 1, k = u < .55 ? u / .55 : 1, d = .42 + k * .45, y = 1.68 - .34 * (f.crouch || 0);
+      s.position.set(f.root.position.x - Math.sin(f.yaw) * d, y + k * .22, f.root.position.z - Math.cos(f.yaw) * d); s.scale.setScalar(.12 + k * .34); s.material.opacity = u < .55 ? .55 * (1 - k) : 0;
+    });
+  }
+
   // ---- Spieler ----
   const geos = {}, numbers = new Map();
-  for (const t in TEAM) geos[t] = { body: bodyGeo(t, TEAM[t]), leg: legGeo(t, TEAM[t]), arm: SKIN.map(s => armGeo(TEAM[t], s)) };
+  for (const t in TEAM) geos[t] = { body: bodyGeo(TEAM[t]), leg: legGeo(TEAM[t]), arm: SKIN.map(s => armGeo(TEAM[t], s)) };
   const numGeo = new THREE.PlaneGeometry(.52, .44), shadowGeo = new THREE.CircleGeometry(.62, 20);
   const shadowMat = new THREE.MeshBasicMaterial({ map: canvasTex(64, 64, g => { const q = g.createRadialGradient(32, 32, 4, 32, 32, 32); q.addColorStop(0, "#000000b0"); q.addColorStop(1, "#00000000"); g.fillStyle = q; g.fillRect(0, 0, 64, 64); }), transparent: true, depthWrite: false });
   function numMat(team, n) {
     const k = team + n;
-    if (!numbers.has(k)) numbers.set(k, lam({ transparent: true, map: canvasTex(128, 104, (g, w, h) => { g.font = "124px \"Jersey 15\", monospace"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineWidth = 8; g.strokeStyle = team === "KC" ? "#ffd21f" : "#c8102e"; g.strokeText(n, w / 2, h / 2 + 6); g.fillStyle = TEAM[team].num; g.fillText(n, w / 2, h / 2 + 6); }) }));
+    if (!numbers.has(k)) numbers.set(k, lam({ transparent: true, map: canvasTex(128, 104, (g, w, h) => { g.font = "124px \"Jersey 15\", monospace"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineWidth = 8; g.strokeStyle = TEAM[team].edge; g.strokeText(n, w / 2, h / 2 + 6); g.fillStyle = TEAM[team].num; g.fillText(n, w / 2, h / 2 + 6); }) }));
     return numbers.get(k);
   }
   function figure(p, team) {
@@ -201,7 +265,7 @@ export function create(canvas, maskCv, TEAM, paint) {
   }
   // Blick aus dem Helm: Schale, Polster und Gitter Pixel für Pixel
   function drawMask() {
-    const g = maskCv.getContext("2d"), col = MASK[team], sh = TEAM[team].helm, put = (c, x, y, w = 1, h = 1) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
+    const g = maskCv.getContext("2d"), col = TEAM[team].mask, sh = TEAM[team].helm, put = (c, x, y, w = 1, h = 1) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
     g.clearRect(0, 0, lw, lh);
     const tall = lh > lw;
     for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) {
@@ -255,13 +319,13 @@ export function create(canvas, maskCv, TEAM, paint) {
     const q = o.at(S.qbp), sp = prev && dt ? Math.hypot(q.x - prev.x, q.y - prev.y) / dt : 0; prev = q;
     bob += sp * dt * 2.4;
     // Blick: Spieler dreht den Kopf, nach dem Wurf folgt er dem Ball
-    let wy = (o.huddle ? 0 : rest) - o.look * MAXYAW, wp = o.huddle ? -.36 : -.05;
+    let wy = (o.huddle ? 0 : rest) - o.look * MAXYAW + o.turn, wp = (o.huddle ? -.36 : -.05) + o.tilt;
     const flying = o.ball && o.thrown > .12 && o.phase !== "live" && o.phase !== "pre";
     if (flying) {
       const X = wx(o.ball.y) - wx(q.y), Z = wz(o.ball.x) - wz(q.x), D = Math.max(3, Math.hypot(X, Z));
       wy = Math.atan2(-X, -Z); wp = Math.max(-.2, Math.min(.35, Math.atan2(o.h - EYE, D) * .7));
     }
-    yaw = turn(yaw, Math.max(-2.4, Math.min(2.4, wy)), flying ? 5 : 11, dt); pitch = damp(pitch, wp, 5, dt);
+    yaw = turn(yaw, o.turn ? wy : Math.max(-2.4, Math.min(2.4, wy)), flying ? 5 : 11, dt); pitch = damp(pitch, wp, o.tilt ? 11 : 5, dt);
     const fall = o.sack && !calm ? Math.min(1, o.sinceEnd / 420) ** 2 : 0, sw = calm ? 0 : Math.min(1, sp / 4);
     cam.position.set(wx(q.y), EYE - fall * 1.6 + Math.abs(Math.sin(bob)) * .05 * sw, wz(q.x));
     cam.rotation.set(pitch + fall * .9, yaw, fall * .45);
@@ -271,6 +335,8 @@ export function create(canvas, maskCv, TEAM, paint) {
       const c = o.at(f.p); pose(f, q, c, dt, { T: o.T, target: o.target, near, huddle: o.huddle });
       f.root.visible = Math.hypot(c.x - q.x, c.y - q.y) > .85;       // nicht mit der Kamera in einer Figur stecken
     }
+
+    weather(now, dt);
 
     // Hände: halten den Ball unten im Bild, beim Wurf schwingt der rechte Arm durch
     const th = o.thrown >= 0 ? Math.min(1, o.thrown / .35) : 0, show = o.held || (o.thrown >= 0 && o.thrown < .35 && o.phase !== "pre") || (o.phase !== "pre" && o.T > .2 && o.T < .55);
@@ -293,15 +359,16 @@ export function create(canvas, maskCv, TEAM, paint) {
 
     // Bildschirmposition je Receiver für die Schilder
     const tags = new Map();
-    for (const p of S.recv) {
+    for (const p of o.all ? S.players : S.recv) {
+      if (p.role === "Q") continue;
       const c = o.at(p); v.set(wx(c.y), 2.5, wz(c.x)).applyMatrix4(cam.matrixWorldInverse);
       const behind = v.z > -.3, sx0 = v.x; v.applyMatrix4(cam.projectionMatrix);
       const sx = (v.x + 1) / 2 * W, sy = (1 - v.y) / 2 * H, side = behind ? Math.sign(sx0) || 1 : sx < 16 ? -1 : sx > W - 16 ? 1 : 0;
       v.set(wx(c.y), 1, wz(c.x)).project(cam);
-      tags.set(p.i, { sx, sy: Math.max(behind ? H * .45 : 90, Math.min(H - 210, behind ? H * .45 : sy - 12)), by: (1 - v.y) / 2 * H, side });
+      tags.set(p.i, { sx, sy: Math.max(behind ? H * .45 : 90, Math.min(H - 210, behind ? H * .45 : sy - 12)), by: (1 - v.y) / 2 * H, side, ry: sy, D: Math.hypot(c.x - q.x, c.y - q.y) });
     }
-    for (const s of [-1, 1]) [...tags.values()].filter(t => t.side === s).sort((a, b) => a.sy - b.sy).forEach((t, i) => { t.sy = H * .3 + i * 34; });
+    for (const s of [-1, 1]) S.recv.map(p => tags.get(p.i)).filter(t => t.side === s).sort((a, b) => a.sy - b.sy).forEach((t, i) => { t.sy = H * .3 + i * 34; });
     return tags;
   }
-  return { load, size, render, yaw: () => yaw };
+  return { load, size, render, venue, yaw: () => yaw };
 }

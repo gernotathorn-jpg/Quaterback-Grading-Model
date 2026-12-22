@@ -26,23 +26,39 @@ const sig = z => 1 / (1 + Math.exp(-z));
 const hyp = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+// ---- Attribute ----
+// Werte 30..99 je Spieler (game/build_playbooks.py), 80 ist neutral. Wie stark sie wirken, ist gesetzt.
+// Ohne Kader (Duell-Serien) bleibt alles neutral, dort zählen nur die echten Bewegungen.
+const A = (p, k) => p?.a?.[k] ?? 80;
+const FX = { comp: 0.012, sep: 0.022, rush: 0.02, yac: 0.012 };
+
+// Spielzug ohne eigenes Tracking: echte Spieler, Ziel und Tiefe auf den Laufwegen der Vorlage
+export function expand(plays, snaps) {
+  const by = new Map(snaps.map(s => [s.id, s]));
+  return plays.map(p => {
+    const t = by.get(p.tpl);
+    return { ...t, ...p, tyl: t.yl, res: "", epa: 0, series: 0, players: p.players.map((q, i) => [...q, t.players[i][4]]) };
+  });
+}
 // sit: anderer Spielstand für denselben Spielzug (Yardline, Down, ...); mirror: links/rechts gespiegelt
-export function decode(raw, sit = {}, mirror = false) {
-  const s = { ...raw, ...sit, mirror }, dx = raw.yl - s.yl;
+export function decode(raw, sit = {}, mirror = false, roster = null) {
+  const s = { ...raw, ...sit, mirror }, dx = (raw.tyl ?? raw.yl) - s.yl, fx = raw.fx || 1, turn = mirror !== !!raw.flip;
   s.los = 110 - s.yl;
   const path = d => {
     const n = d.length / 2, out = new Array(n);
     let x = 0, y = 0;
-    for (let i = 0; i < n; i++) { x += d[i]; y += d[n + i]; out[i] = { x: x / 10 + dx, y: mirror ? WIDTH - y / 10 : y / 10 }; }
+    for (let i = 0; i < n; i++) { x += d[i]; y += d[n + i]; const X = x / 10 + dx; out[i] = { x: X > s.los ? s.los + (X - s.los) * fx : X, y: turn ? WIDTH - y / 10 : y / 10 }; }
     return out;
   };
   s.ball = path(raw.ball);
-  s.players = raw.players.map(([role, num, name, pos, d], i) => ({ i, role, num, name, pos, path: path(d) }));
+  s.players = raw.players.map(([role, num, name, pos, d], i) => ({ i, role, num, name, pos, path: path(d), a: roster?.[`${role === "D" ? s.deff : s.off}-${num}`]?.a, full: roster?.[`${role === "D" ? s.deff : s.off}-${num}`]?.n }));
   s.qbp = s.players[0];
-  s.recv = s.players.filter(p => p.role === "R").sort((a, b) => b.path[s.snap].y - a.path[s.snap].y);
+  s.recv = s.players.filter(p => p.role === "R" && !(raw.tpl && p.i !== s.target && /^(C|O?G|O?T)$/.test(p.pos))).sort((a, b) => b.path[s.snap].y - a.path[s.snap].y);
   s.def = s.players.filter(p => p.role === "D");
+  if (raw.keep) { s.run = false; s.keep = true; s.sack = false; s.target = null; s.rel = s.arr = s.ball.length - 10; }   // Keeper: der QB läuft selbst
   s.relT = (s.rel - s.snap) / HZ;
   prepare(s);
+  if (roster) skill(s);
   return s;
 }
 
@@ -66,8 +82,25 @@ function prepare(s) {
     let best = null, bd = 9;
     for (const r of s.recv) { const q = hyp(p, lerpPath(r.path, f)); if (q < bd) { bd = q; best = r; } }
     d.man = d.rush ? null : best;
+    if (s.keep) { d.man = null; d.rush = Math.abs(d.path[s.snap].x - s.los) < 6; }
   }
 }
+// Attribute verschieben die Laufwege sichtbar: schnelle Receiver mit guten Routen lösen sich, gute Rusher kommen näher
+function skill(s) {
+  const blk = s.players.filter(p => p.role === "L").reduce((a, p, _, l) => a + A(p, "blk") / l.length, 0), shift = [];
+  s.rushF = new Map();
+  for (const d of s.def) {
+    if (d.rush) { const v = A(d, "rsh") - (blk - 5); s.rushF.set(d, clamp(1 + v * 0.008, .8, 1.25)); shift.push([d, s.qbp, -clamp(v * FX.rush, -.5, .5)]); }
+    else if (d.man) shift.push([d, d.man, clamp(((A(d.man, "rte") + A(d.man, "spd")) - (A(d, "cov") + A(d, "spd"))) / 2 * FX.sep, -.7, .7)]);
+  }
+  for (const [d, o, w] of shift) d.path = d.path.map((p, i) => {
+    const k = clamp((i - s.snap - 6) / 14, 0, 1), q = o.path[Math.min(i, o.path.length - 1)], D = hyp(p, q);
+    if (!k || D < .01) return p;
+    const n = Math.max(Math.min(D, .5), D + w * k); return { x: q.x + (p.x - q.x) / D * n, y: q.y + (p.y - q.y) / D * n };
+  });
+  s.qbF = clamp(1 + (A(s.qbp, "spd") - 72) * .006, .85, 1.14);
+}
+const rf = (s, d) => s.rushF?.get(d) || 1;
 
 // ---- Freier QB ----
 // Solange der Stick unberührt bleibt, folgt der QB dem Original. Danach steuert ihn der Spieler,
@@ -108,7 +141,7 @@ export function step(s, t, dt, fwd, right) {
     Object.assign(L, { free: true, x: q.x, y: q.y, vx: v.x, vy: v.y });
   }
   if (L.free) {
-    const V = L.run ? 6.2 : QB_V, ax = fwd * V * (fwd < 0 ? 0.6 : 1) - L.vx, ay = -right * V - L.vy, a = Math.hypot(ax, ay), k = a ? Math.min(1, QB_A * dt / a) : 0;
+    const V = (L.run ? 6.2 : QB_V) * (s.qbF || 1), ax = fwd * V * (fwd < 0 ? 0.6 : 1) - L.vx, ay = -right * V - L.vy, a = Math.hypot(ax, ay), k = a ? Math.min(1, QB_A * (s.slip || 1) * dt / a) : 0;
     L.vx += ax * k; L.vy += ay * k; L.x += L.vx * dt; L.y += L.vy * dt;
     for (const p of s.players) if (p.role === "L") {       // nicht durch die eigene Line laufen
       const o = at(s, p, t), d = Math.hypot(L.x - o.x, L.y - o.y);
@@ -118,7 +151,7 @@ export function step(s, t, dt, fwd, right) {
     if (L.run) {
       if (L.y < 0.6 || L.y > WIDTH - 0.6) return "oob";
       if (L.x >= 110.3) return "td";
-      const since = t - L.run, near = chase(s, L, dt, d => since < 0.25 ? 1.5 : d.rush ? 4.8 : 6.6);
+      const since = t - L.run, near = chase(s, L, dt, d => since < 0.25 ? 1.5 : d.rush && !s.keep ? 4.8 : d.a ? clamp(6.6 + (A(d, "spd") - 82) * .04, 4.6, 7.2) : 6.6);
       return near < 1 && since > 0.15 ? "tackle" : false;
     }
     L.x = clamp(L.x, 0.5, s.canRun ? 120 : s.los - 0.6); L.y = clamp(L.y, 0.5, WIDTH - 0.5);
@@ -131,7 +164,7 @@ export function step(s, t, dt, fwd, right) {
     const o = at(s, p, t), d = hyp(o, q), blocked = p.rush && line.some(l => hyp(l, o) < 1.3);   // Block bremst, löst sich mit der Zeit
     let wx, wy, v;
     if (p.rush && late > 0) {
-      const go = Math.max(0, d - 0.6) / (d || 1); wx = (q.x - o.x) * go; wy = (q.y - o.y) * go; v = blocked ? Math.min(5, 1.6 + 1.3 * late) : Math.min(7, 3.2 + 2 * late);
+      const go = Math.max(0, d - 0.6) / (d || 1); wx = (q.x - o.x) * go; wy = (q.y - o.y) * go; v = (blocked ? Math.min(5, 1.6 + 1.3 * late) : Math.min(7, 3.2 + 2 * late)) * rf(s, p);
     } else {
       const c = clamp(1.15 - hyp(lerpPath(p.path, f), real) / 10, 0, 1);
       wx = (q.x - real.x) * c - p.off.x; wy = (q.y - real.y) * c - p.off.y; v = p.rush ? (blocked ? 2.2 : 4.2) : 3.4;
@@ -164,7 +197,7 @@ export function at(s, p, t) {
   }
   if (p.role === "D" && p.rush) {               // Pocket bricht zusammen
     const a = lerpPath(p.path, s.rel), q = lerpPath(s.qbp.path, s.rel), L = hyp(a, q) || 1;
-    const go = Math.min(Math.max(0, L - 0.6), 3.2 * (f - s.rel) / HZ);
+    const go = Math.min(Math.max(0, L - 0.6), 3.2 * rf(s, p) * (f - s.rel) / HZ);
     return { x: a.x + (q.x - a.x) / L * go, y: a.y + (q.y - a.y) / L * go };
   }
   return drift(p.path, s.rel, f, p.role === "Q" ? 0.15 : 0.5);
@@ -209,9 +242,9 @@ export const epBefore = (m, s) => ep(m, s.down, s.ytg, s.yl);
 
 // ---- Wurf ----
 export function evalThrow(m, s, r, t) {
-  const q = at(s, s.qbp, t);
+  const q = at(s, s.qbp, t), V = BALL_V * (1 + (A(s.qbp, "arm") - 80) * .004), far = MAX_AIR + (A(s.qbp, "arm") - 80) * .3;
   let tf = 0.5, c;
-  for (let k = 0; k < 12; k++) { c = at(s, r, t + tf); tf = Math.max(0.3, hyp(q, c) / BALL_V); }
+  for (let k = 0; k < 12; k++) { c = at(s, r, t + tf); tf = Math.max(0.3, hyp(q, c) / V); }
   const dist = hyp(q, c), ay = c.x - s.los;
   const raw = Math.min(...s.def.map(d => hyp(at(s, d, t + tf), c)));
   const open = SEP.slope * (Math.min(raw, SEP.cap) - SEP.mean);
@@ -233,16 +266,20 @@ export function evalThrow(m, s, r, t) {
   const X = [1, ay, Math.max(ay - 15, 0), Math.min(ay, 0), con, pr, con * ay / 10, outside];
   const extra = ds.slice(1).filter(v => v < 2.2).length;
   const lin = (w, k, o) => sig(X.reduce((a, v, i) => a + v * w[i], o) + extra * EXTRA[k] + (lane ? LANE[k] : 0));
-  let pc = lin(m.comp, "comp", open), pi = lin(m.int, "int", -open);
+  const near = s.def.filter(d => !d.rush).map(d => [hyp(at(s, d, t + tf), c), d]).sort((a, b) => a[0] - b[0])[0]?.[1];
+  const hand = A(s.qbp, "acc") + A(r, "hnd") - 160, cov = A(near, "cov") - 80;
+  let pc = lin(m.comp, "comp", open + FX.comp * (hand - cov * con) + (m.air || 0)), pi = lin(m.int, "int", -open + FX.comp * (cov - (A(s.qbp, "acc") - 80)));
   const out = c.y < 0.7 || c.y > WIDTH - 0.7 || c.x > 119.3 || c.x < 0;
   if (out) { pc *= 0.05; pi *= 0.1; }
-  if (dist > MAX_AIR) pc *= Math.exp(-(dist - MAX_AIR) / 4);
+  if (dist > far) pc *= Math.exp(-(dist - far) / 4);
   pi = Math.min(pi, 1 - pc);
   // Wert nach Fang: gemittelt über die YAC-Dezile echter Fänge
   let b = 0; while (b < m.ayBins.length && ay > m.ayBins[b]) b++;
   const air = Math.round(ay), mix = (a, c) => a.map((v, i) => v * (1 - con) + c[i] * con);
   const tight = s.yl <= 10 && air < s.yl, z = +(air > 0);
   const yac = tight ? mix(m.yacGoal[0][z], m.yacGoal[1][z]).map(v => v * (s.yl - air)) : mix(m.yac[0][b], m.yac[1][b]);
+  const legs = clamp(1 + FX.yac * (A(r, "spd") - 82) - FX.yac * .6 * (A(near, "tkl") - 80), .7, 1.4);
+  if (r.a) for (let i = 0; i < yac.length; i++) if (yac[i] > 0) yac[i] = Math.min(yac[i] * legs, tight ? s.yl - air : 99);
   const vals = yac.map(v => epAfter(m, s, air + Math.round(v)));
   const eC = vals.reduce((a, v) => a + v, 0) / vals.length;
   const spot = clamp(s.yl - air, -10, 99);

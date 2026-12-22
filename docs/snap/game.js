@@ -1,5 +1,6 @@
 import * as E from "./engine.js";
 import * as MT from "./match.js";
+import { TEAM, GAMES, WX, venue, bundle } from "./venues.js";
 
 let V3 = null;          // 3D-Ansicht, null = Draufsicht (ohne WebGL)
 
@@ -9,10 +10,6 @@ const sgn = (v, d = 2) => (v < -0.5 / 10 ** d ? "−" : "+") + Math.abs(v).toFix
 const pct = v => Math.round(v * 100) + " %";
 const cls = v => v >= 0 ? "up" : "down";
 const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
-const TEAM = {
-  NE: { name: "Patriots", shirt: "#14284b", trim: "#c8102e", helm: "#c3cad1", num: "#fff" },
-  KC: { name: "Chiefs", shirt: "#f4f4f2", trim: "#e31837", helm: "#d5152f", num: "#c8102e" },
-};
 
 // ---------- Speicher ----------
 const KEY = "snapgame.v1";
@@ -28,8 +25,17 @@ let G = null, C = null, D = null, ci = 0, PRO = null, lastEval = null;      // l
 const game = () => store.mode !== "duel";
 const me = () => store.players.find(p => p.id === store.active && !p.remote) || store.players.find(p => !p.remote);
 
+// Partie einrichten: Playbook, Kader, Stadion und Wetter. Duell-Serien laufen immer neutral auf dem echten Tracking.
+function setGame(id, wx) {
+  V = venue(id); wx = wx in WX ? wx : V.wx;
+  if (game()) { M = bundle(M0, RAW, DATA[V.id], wx); LIB = M.lib; } else { V = GAMES[0]; wx = "clear"; M = M0; LIB = RAW; }
+  V3?.venue(V, wx);
+}
+const dec = (q, sit, mir) => { const s = E.decode(q, sit, mir, M.roster); s.slip = M.slip; return s; };
+const proName = t => V.qb[t].replace(/^(\w)\w*/, "$1.");
+
 // ---------- Zustand ----------
-let M, SN, LIB, pro = {}, S, phase = "load", T = 0, last = 0, speed = 1, shot = null, view = null, timer = 0, sackAt = 0;
+let M0, RAW, DATA = {}, V = GAMES[0], M, SN, LIB, pro = {}, S, phase = "load", T = 0, last = 0, speed = 1, shot = null, view = null, timer = 0, sackAt = 0;
 const stick = { x: 0, y: 0 }, keys = new Set();
 
 const serieSnaps = n => SN.filter(s => s.series === n);
@@ -42,7 +48,7 @@ function nextSnap() {
 function load(s) {
   clearTimeout(timer);
   if (S) E.stopLive(S);
-  lastEval = null; S = s; phase = "pre"; T = -s.snap / E.HZ; shot = null; view = null; E.startLive(s); keys.clear();
+  lastEval = null; S = s; phase = "pre"; T = -s.snap / E.HZ; shot = null; view = null; gaze(); E.startLive(s); keys.clear();
   V3?.load(s);
   $("say").hidden = true;
   const ort = s.yl === 50 ? "50" : s.yl < 50 ? `${s.deff} ${s.yl}` : `${s.off} ${100 - s.yl}`;
@@ -53,6 +59,7 @@ function bar() {
   const b = $("bar");
   $("call").hidden = !["huddle", "menu", "sim", "end"].includes(phase);
   if (phase === "pre") b.innerHTML = `<button class="go" id="snapB">Snap</button>`;
+  else if (phase === "live" && S.keep) b.innerHTML = `<p class="hint">Keeper: lauf mit dem Joystick oder WASD</p>`;
   else if (phase === "live") b.innerHTML = S.recv.map((r, i) => `<button data-r="${i}" aria-label="Wurf auf ${esc(r.name)}">${i + 1}<span> ${esc(r.name)}</span></button>`).join("") + `<button data-r="w" aria-label="Wegwerfen">X<span> Wegwerfen</span></button>`;
   else if (phase === "done") b.innerHTML = `<button id="orig">Original ansehen</button><button class="go" id="nextB">Nächster Snap</button>`;
   else if (phase === "run") b.innerHTML = `<button id="skip">Überspringen</button>`;
@@ -64,10 +71,10 @@ function snap() {
   if (phase !== "pre") return;
   speed = +$("tempo").value;
   if (game() && speed < 1) G.slow = true;
-  phase = S.run ? "run" : "live"; T = Math.max(T, -0.4); last = 0; bar(); panel(); kick();
+  phase = S.run ? "run" : "live"; T = Math.max(T, -0.4); last = 0; gaze(); look.drag = null; bar(); panel(); kick();
 }
 function release(k) {
-  if (phase !== "live" || T < E.MIN_T || S.live.run) return;
+  if (phase !== "live" || T < E.MIN_T || S.live.run || S.keep) return;
   if (k === "w") finish({ kind: "away", t: T, x: E.evalAway(M, S), epa: E.evalAway(M, S), say: "Weggeworfen", r: { kind: "inc", y: 0, dur: T + 1 } });
   else {
     const r = S.recv[k]; if (!r) return;
@@ -89,6 +96,7 @@ function sacked(how) {
     return finish({ kind: "scramble", t: T, x, epa: x, say: how === "td" ? "Touchdown, selbst gelaufen!" : `Lauf, ${y} ${y === 1 ? "Yard" : "Yards"}`, r: { kind: "scramble", y, who: S.qbp.name, dur: T, oob: how === "oob" } });
   }
   const k = E.evalSack(M, S, T);
+  if (S.keep) return finish({ kind: "scramble", t: T, x: k.x, epa: k.x, say: `Lauf gestoppt, ${k.y} Yards`.replace("-", "−"), r: { kind: "scramble", y: k.y, who: S.qbp.name, dur: T } });
   finish({ kind: "sack", t: T, x: k.x, epa: k.x, say: `Sack, ${k.y} Yards`.replace("-", "−"), r: { kind: "sack", y: k.y, dur: T } });
 }
 function finish(o) {
@@ -106,23 +114,27 @@ function finish(o) {
 
 // ---------- Ganzes Spiel ----------
 function enter() {                 // Modus oder Spieler gewechselt
-  clearTimeout(timer); selects(); S = null; shot = null; $("serie").hidden = game(); ranks();
-  if (!game()) { G = null; return nextSnap(); }
-  G = me().match || null;
+  clearTimeout(timer); selects(); if (S) E.stopLive(S); S = null; shot = null; $("serie").hidden = game(); ranks();
+  if (!game()) { G = null; setGame(); return nextSnap(); }
+  G = me().match || null; if (G) G.home ||= "NE", G.away ||= "KC"; setGame(G ? G.gid : store.gid, G ? G.wx : store.wx);
   if (G && !G.done) next(); else menu();
 }
 function scene(s) {                // Spielzug aufs Feld stellen, ohne ihn zu starten
   if (S) E.stopLive(S);
-  S = s; shot = null; view = null; T = -s.snap / E.HZ; keys.clear(); PRO = s.run ? null : E.evalPro(M, s); s.canRun = true;
+  S = s; shot = null; view = null; T = -s.snap / E.HZ; keys.clear(); gaze(); PRO = s.run || s.keep ? null : E.evalPro(M, s); s.canRun = true;
   E.startLive(s); V3?.load(s);
 }
 function card(html) { $("call").innerHTML = html; }
 function to(p) { phase = p; $("say").hidden = true; bar(); sitGame(); gamePanel(); kick(); }
 function menu() {
-  if (!S) scene(E.decode(LIB.find(q => q.series === 1)));
-  card(`<div class="pc"><h2>Chiefs @ Patriots</h2><p>Donnerstag, 7. September 2017, Foxborough. Du spielst jeden Angriff deines Teams, den Gegner übernimmt die Simulation. Welchen Helm setzt du auf?</p>
-    <div class="btns"><button class="go" data-t="NE">Patriots, Tom Brady</button><button class="go" data-t="KC">Chiefs, Alex Smith</button></div>
-    <label for="qlen">Viertel</label> <select id="qlen"><option value="900">15 Minuten, wie in echt</option><option value="300">5 Minuten, kurzes Spiel</option></select></div>`);
+  setGame(store.gid, store.wx); const len = $("qlen")?.value || "900";
+  scene(dec(LIB.find(q => !q.run && !q.keep && q.off === V.home)));
+  card(`<div class="pc"><div class="tabs" role="group" aria-label="Partie">${GAMES.map(q => `<button data-g="${q.id}" aria-pressed="${q === V}">${q.title}<small>${q.year}</small></button>`).join("")}</div>
+    <p>${V.when}, ${V.city}. Du spielst jeden Angriff deines Teams, den Gegner übernimmt die Simulation. Welchen Helm setzt du auf?</p>
+    <div class="btns pick">${[V.home, V.away].map(t => `<button class="go" data-t="${t}">${TEAM[t].name}<small>${V.qb[t]}</small></button>`).join("")}</div>
+    <div class="set"><label>Wetter <select id="wx"><option value="">${WX[V.wx]}, ${String(V.temp).replace("-", "−")} °C (echt)</option>${Object.entries(WX).filter(([k]) => k !== V.wx).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
+    <label>Viertel <select id="qlen"><option value="900">15 Minuten</option><option value="300">5 Minuten</option></select></label></div></div>`);
+  $("wx").value = store.wx && store.wx !== V.wx ? store.wx : ""; $("qlen").value = len;
   to("menu");
 }
 function next() {
@@ -131,33 +143,37 @@ function next() {
   if (G.off !== G.me) return defense();
   C = MT.call(G, M, LIB); ci = 0;
   if (C.type === "play") return choose(0);
-  if (!S) scene(E.decode(LIB.find(q => q.off === G.me && !q.run), MT.situation(G)));
+  if (!S) scene(dec(LIB.find(q => q.off === G.me && !q.run), MT.situation(G)));
   card(`<div class="pc">${coachHead()}<p class="say">„${esc(MT.speech(G, M, C, null))}“</p><div class="btns"><button class="go" data-a="kick">${{ fg: "Field Goal", punt: "Punt", kneel: "Abknien" }[C.type]}</button></div></div>`);
   to("huddle");
 }
 const store_ = () => { me().match = G; save(); };
-const coachHead = () => `<div class="hd"><b>Coach ${MT.NAME[G.me]}</b><span>${G.conv ? "Two-Point Conversion" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}, ${MT.spotName(G.off, G.yl)}`}</span></div>`;
+const coachHead = () => `<div class="hd"><b>Coach ${MT.NAME[G.me]}</b><span>${G.conv ? "Two-Point Conversion" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}, ${MT.spotName(G, G.off, G.yl)}`}</span></div>`;
 function choose(i) {
   ci = i; const c = C.list[i], q = LIB.find(p => p.id === c.id);
-  scene(E.decode(q, MT.situation(G), c.mirror)); D = MT.describe(S);
+  scene(dec(q, MT.situation(G), c.mirror)); D = MT.describe(S);
   card(`<div class="pc">${coachHead()}<p class="say">„${esc(MT.speech(G, M, C, D))}“</p>
-    <div class="play"><canvas id="dia" width="132" height="84"></canvas><div><h3>${esc(D.name)}</h3><p>${esc(D.form)}${S.run ? ", Handoff" : ""}</p>
-    <ul>${D.routes.map((q, k) => `<li class="${q.r.i === S.target ? "hot" : ""}">${k + 1} ${esc(q.r.name)} <span>${q.name}</span></li>`).join("")}</ul></div></div>
+    <div class="play"><canvas id="dia" width="132" height="84"></canvas><div><h3>${esc(D.name)}</h3><p>${esc(D.form)}${S.run ? ", Handoff" : S.keep ? ", kein Pass" : ""}</p>
+    <ul>${D.routes.map((q, k) => `<li class="${q.r.i === S.target ? "hot" : ""}">${k + 1} ${esc(q.r.name)} <span>${q.name}</span> ${mini(q.r)}</li>`).join("")}${D.run ? `<li>${esc(D.who)} ${mini(S.keep ? S.qbp : S.players[S.target])}</li>` : ""}</ul></div></div>
     <div class="btns"><button class="go" data-a="break">Break!</button>${i + 1 < C.list.length ? `<button data-a="aud">Audible</button>` : ""}</div></div>`);
   to("huddle"); diagram();
 }
+const ATT = { arm: "ARM", acc: "ACC", spd: "SPD", hnd: "HND", rte: "RTE", run: "RUN", blk: "BLK", rsh: "RSH", tkl: "TKL", cov: "COV" };
+const mini = (p, n = 2) => { const a = p.a; if (!a) return ""; const k = p.role === "Q" ? (S.keep ? ["spd"] : ["acc"]) : S.run && a.run ? ["run", "spd"] : p.role === "D" ? (p.rush && a.rsh ? ["rsh", "spd"] : a.cov ? ["cov", "spd"] : ["rsh", "tkl"]) : a.blk ? ["blk"] : ["spd", "hnd"]; return `<em>${k.slice(0, n).filter(q => q in a).map(q => `${ATT[q]} ${a[q]}`).join(" ")}</em>`; };
 const DIG = { 1: "010110010010111", 2: "110001010100111", 3: "110001010001110", 4: "101101111001001", 5: "111100110001110", 6: "011100111101111" };
 function diagram() {
   const c = $("dia").getContext("2d"), y0 = S.ball[0].y, px = p => 66 - (p.y - y0) * 2.3, py = p => 64 - (p.x - S.los) * 2.3, dot = (x, y, w, f) => { c.fillStyle = f; c.fillRect(Math.round(x - w / 2), Math.round(y - w / 2), w, w); };
   c.fillStyle = "#1f6b35"; c.fillRect(0, 0, 132, 84); c.fillStyle = "#2a7c40"; for (let y = -2; y < 84; y += 23) c.fillRect(0, y, 132, 11);
   c.fillStyle = "#6ea2ff"; c.fillRect(0, 64, 132, 1); if (S.ytg < S.yl) { c.fillStyle = "#ffd21f"; c.fillRect(0, Math.round(64 - S.ytg * 2.3), 132, 1); }
-  const list = S.recv.map((r, i) => [r, i]).sort((a, b) => (a[0].i === S.target) - (b[0].i === S.target));
+  const keep = S.keep ? [[{ path: S.ball.map(b => b), i: -1 }, -1]] : [];
+  const list = keep.length ? keep : S.recv.map((r, i) => [r, i]).sort((a, b) => (a[0].i === S.target) - (b[0].i === S.target));
   for (const p of S.players) if (p.role === "L" || p.role === "Q") dot(px(p.path[S.snap]), py(p.path[S.snap]), 4, "#dfe8e1");
   for (const [r, i] of list) {
-    const hot = r.i === S.target, f = hot ? "#ffd21f" : "#ffffff", e = Math.min(r.path.length - 1, S.run ? (hot ? S.ball.length - 10 : S.snap) : Math.max(S.arr, S.snap + 22));
+    const hot = S.keep || r.i === S.target, f = hot ? "#ffd21f" : "#ffffff", e = Math.min(r.path.length - 1, S.run || S.keep ? (hot ? S.ball.length - 10 : S.snap) : Math.max(S.arr, S.snap + 22));
     let l = r.path[S.snap];
     for (let k = S.snap; k <= e; k++) { const q = r.path[k], n = Math.ceil(Math.hypot(q.x - l.x, q.y - l.y) * 2.3) || 1; for (let j = 1; j <= n; j++) dot(px(l) + (px(q) - px(l)) * j / n, py(l) + (py(q) - py(l)) * j / n, hot ? 2 : 1, f); l = q; }
     if (e > S.snap) dot(px(l), py(l), hot ? 5 : 3, f);
+    if (S.keep) continue;
     const a = r.path[S.snap], x = Math.round(px(a)) - 3, y = Math.round(py(a)) + 3; c.fillStyle = "#0a0d12"; c.fillRect(x, y, 7, 9); c.fillStyle = f;
     [...(DIG[i + 1] || "")].forEach((b, k) => { if (+b) c.fillRect(x + 2 + k % 3, y + 2 + Math.floor(k / 3), 1, 1); });
   }
@@ -165,7 +181,7 @@ function diagram() {
 // Gegnerischer Drive: läuft als Ticker durch
 function defense() {
   let seen = G.log.at(-1);
-  if (!S) scene(E.decode(LIB.find(q => q.off === G.me && !q.run)));
+  if (!S) scene(dec(LIB.find(q => q.off === G.me && !q.run)));
   card(`<div class="pc"><div class="hd"><b>${MT.NAME[G.opp]} im Angriff</b><span>Du bist an der Seitenlinie</span></div><ol id="tick"></ol><div class="btns"><button class="go" data-a="fwd">Vorspulen</button></div></div>`);
   to("sim");
   const put = () => { const i = G.log.indexOf(seen), l = G.log.slice(i + 1); seen = G.log.at(-1); $("tick").insertAdjacentHTML("beforeend", l.map(li).join("")); $("tick").scrollTop = 1e6; sitGame(); };
@@ -187,7 +203,7 @@ function booked() {
   const r = shot.r, st = G.st, conv = G.conv, before = G.log.at(-1);
   if (shot.kind !== "run") {
     shot.opts ||= shot.kind === "scramble" ? [] : E.options(M, S, Math.max(E.MIN_T, shot.kind === "sack" ? shot.t - .3 : shot.t));
-    lastEval = { x: shot.x, pro: PRO.x, opts: shot.opts.map(o => ({ n: o.r.name, x: o.x, pc: o.pc, me: shot.v?.r === o.r })), say: shot.say, kind: shot.kind };
+    lastEval = { x: shot.x, pro: PRO?.x, opts: shot.opts.map(o => ({ n: o.r.name, x: o.x, pc: o.pc, me: shot.v?.r === o.r })), say: shot.say, kind: shot.kind };
     if (!conv && shot.kind !== "scramble") { st.n++; st.x += shot.x; st.pro += PRO.x; }
     if (!conv) {
       if (shot.kind === "throw" || shot.kind === "away") st.att++;
@@ -204,13 +220,13 @@ function theEnd() {
   const p = me(), st = G.st, win = G.score[G.me] - G.score[G.opp], R = M.real[G.me], x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0;
   if (!G.saved) {
     G.saved = true;
-    if (!G.slow && G.qlen >= 300 && st.n) (p.g ||= []).push({ team: G.me, pf: G.score[G.me], pa: G.score[G.opp], n: st.n, x: +x.toFixed(3), pro: +pr.toFixed(3), cmp: st.cmp, att: st.att, yds: st.yds, td: st.td, int: st.int });
+    if (!G.slow && G.qlen >= 300 && st.n) (p.g ||= []).push({ gid: V.id, wx: G.wx || "clear", team: G.me, pf: G.score[G.me], pa: G.score[G.opp], n: st.n, x: +x.toFixed(3), pro: +pr.toFixed(3), cmp: st.cmp, att: st.att, yds: st.yds, td: st.td, int: st.int });
     store_(); ranks();
   }
-  if (!S) scene(E.decode(LIB.find(q => q.off === G.me && !q.run)));
+  if (!S) scene(dec(LIB.find(q => q.off === G.me && !q.run)));
   const row = (n, a, b) => `<tr><th>${n}</th><td>${a}</td><td>${b}</td></tr>`;
   card(`<div class="pc"><h2>${win > 0 ? "Sieg" : win < 0 ? "Niederlage" : "Unentschieden"}, ${G.score[G.me]}:${G.score[G.opp]}</h2>
-    <table><thead><tr><th></th><td>${esc(p.name)}</td><td>${esc(R.qb.replace(".", ". "))}, echt</td></tr></thead>${row("Pässe", `${st.cmp}/${st.att}`, `${R.cmp}/${R.att}`)}${row("Yards", st.yds, R.yds)}${row("TD / INT", `${st.td} / ${st.int}`, `${R.td} / ${R.int}`)}${row("Sacks", st.sk, R.sk)}${row("Endstand", `${G.score[G.me]}:${G.score[G.opp]}`, `${M.real.score[G.me]}:${M.real.score[G.opp]}`)}</table>
+    <table><thead><tr><th></th><td>${esc(p.name)}</td><td>${esc(proName(G.me))}, echt</td></tr></thead>${row("Pässe", `${st.cmp}/${st.att}`, `${R.cmp}/${R.att}`)}${row("Yards", st.yds, R.yds)}${row("TD / INT", `${st.td} / ${st.int}`, `${R.td} / ${R.int}`)}${row("Sacks", st.sk, R.sk)}${row("Endstand", `${G.score[G.me]}:${G.score[G.opp]}`, `${M.real.score[G.me]}:${M.real.score[G.opp]}`)}</table>
     <p>${sgn(x)} EPA pro Attempt, ${sgn(x - pr)} zum Profi auf denselben Spielzügen.${G.slow ? " Mit Zeitlupe gespielt, daher ohne Eintrag in die Rangliste." : ""}</p>
     <div class="btns"><button class="go" data-a="new">Neues Spiel</button></div></div>`);
   to("end");
@@ -219,24 +235,37 @@ let shownSec = -1;
 function sitGame() {
   if (!G) { $("sit").innerHTML = ""; $("sit").hidden = true; return; }
   $("sit").hidden = false; shownSec = -1;
-  const tm = t => `<div class="tm ${t}${G.off === t && !G.done ? " has" : ""}"><b>${t}</b><strong>${G.score[t]}</strong><i>${"▪".repeat(G.to[t])}</i></div>`;
-  $("sit").innerHTML = `${tm("KC")}${tm("NE")}<div class="ck"><b id="ck">${MT.mmss(G.clock)}</b><span>${G.done ? "Ende" : G.q > 4 ? "Overtime" : `${G.q}. Viertel`}</span></div>${G.done || G.off !== G.me ? "" : `<div class="ck"><b>${G.conv ? "2-Pt" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}`}</b><span>${MT.spotName(G.off, G.yl)}</span></div>`}`;
+  const tm = t => `<div style="background:${TEAM[t].chip}" class="tm${G.off === t && !G.done ? " has" : ""}"><b>${t}</b><strong>${G.score[t]}</strong><i>${"▪".repeat(G.to[t])}</i></div>`;
+  $("sit").innerHTML = `${tm(V.away)}${tm(V.home)}<div class="ck"><b id="ck">${MT.mmss(G.clock)}</b><span>${G.done ? "Ende" : G.q > 4 ? "Overtime" : `${G.q}. Viertel`}</span></div>${G.done || G.off !== G.me ? "" : `<div class="ck"><b>${G.conv ? "2-Pt" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}`}</b><span>${MT.spotName(G, G.off, G.yl)}</span></div>`}`;
 }
 function tickClock() { const s = Math.floor(G.clock - Math.max(0, G.conv ? 0 : T)); if (s !== shownSec && $("ck")) { shownSec = s; $("ck").textContent = MT.mmss(s); } }
+// Kader mit Attributen, aufklappbar
+let squadOpen = false;
+function squad() {
+  if (!M.roster) return "";
+  const col = { QB: ["arm", "acc", "spd"], WR: ["spd", "hnd", "rte"], TE: ["spd", "hnd", "rte"], RB: ["spd", "run", "hnd"], OL: ["blk"], DL: ["rsh", "tkl", "spd"], LB: ["cov", "rsh", "tkl"], DB: ["cov", "tkl", "spd"] };
+  const avg = (p, k) => k.reduce((a, q) => a + p.a[q], 0) / k.length, all = Object.entries(M.roster);
+  const table = t => `<h3>${TEAM[t].name}</h3>` + Object.entries(col).map(([g, k]) => { const l = all.filter(([i, p]) => i.startsWith(t + "-") && p.g === g).sort((a, b) => avg(b[1], k) - avg(a[1], k)).slice(0, g === "OL" || g === "QB" ? 1 : 5);
+    return `<table class="att"><thead><tr><th>${g === "OL" ? "Offensive Line" : g}</th>${k.map(q => `<td>${ATT[q]}</td>`).join("")}</tr></thead>${l.map(([, p]) => `<tr><th>${g === "OL" ? "Alle Starter" : esc(p.n)}</th>${k.map(q => `<td class="${p.a[q] >= 90 ? "top" : ""}">${p.a[q]}</td>`).join("")}</tr>`).join("")}</table>`; }).join("");
+  return `<details id="squad" ${squadOpen ? "open" : ""}><summary>Kader und Attribute</summary><p class="note">SPD Tempo, ARM Wurfkraft, ACC Präzision, HND Hände, RTE Routen, RUN Laufspiel, BLK Block, RSH Pass Rush, COV Deckung, TKL Tackling. 80 ist neutral.</p>${table(V.home)}${table(V.away)}</details>`;
+}
+$("panel").addEventListener("toggle", e => { if (e.target.id === "squad") squadOpen = e.target.open; }, true);
 function gamePanel() {
   const el = $("panel");
-  if (!G) { el.innerHTML = `<h2>Ganzes Spiel</h2><p>Der Coach sagt dir im Huddle jeden Spielzug an, passend zu Down, Distanz, Spielstand und Uhr. Das Playbook sind die echten Spielzüge beider Teams aus dieser Partie.</p><p class="note">Leertaste: Break, Snap, weiter. 1 bis 6: Wurf. X: wegwerfen. WASD, Pfeile oder Joystick: laufen, auch über die Line of Scrimmage. Maus an den Rand oder Wischen: umsehen.</p>`; return; }
+  if (!G) { el.innerHTML = `<h2>Ganzes Spiel</h2><p>Der Coach sagt dir im Huddle jeden Spielzug an, passend zu Down, Distanz, Spielstand und Uhr. Das Playbook sind die echten Spielzüge beider Teams aus dieser Partie.</p><p class="note">Leertaste: Break, Snap, weiter. 1 bis 6: Wurf. X: wegwerfen. WASD, Pfeile oder Joystick: laufen, auch über die Line of Scrimmage. Vor dem Snap schaust du dich damit um, oder du ziehst das Bild mit Maus oder Finger.</p>${squad()}`; return; }
   const st = G.st, x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0, e = lastEval;
-  el.innerHTML = `<div class="vs"><div><span>${esc(me().name)}, EPA/Attempt</span><b>${st.n ? sgn(x) : "–"}</b></div><div><span>${esc(M.real[G.me].qb.replace(".", ". "))}, gleiche Plays</span><b>${st.n ? sgn(pr) : "–"}</b></div></div>
+  el.innerHTML = `<div class="vs"><div><span>${esc(me().name)}, EPA/Attempt</span><b>${st.n ? sgn(x) : "–"}</b></div><div><span>${esc(proName(G.me))}, gleiche Plays</span><b>${st.n ? sgn(pr) : "–"}</b></div></div>
     <div class="k"><div><span>Pässe</span><b>${st.cmp}/${st.att}</b></div><div><span>Yards</span><b>${st.yds}</b></div><div><span>TD / INT</span><b>${st.td}/${st.int}</b></div><div><span>Läufe</span><b>${st.ru}, ${String(st.ry).replace("-", "−")} yd</b></div></div>
-    ${e ? `<div><h3>${esc(e.say)}: ${sgn(e.x)} EPA</h3><p class="note">Profi auf demselben Play ${sgn(e.pro)}</p>${e.opts.map(o => `<div class="row ${o.me ? "me" : ""}"><span>${esc(o.n)}<small>${pct(o.pc)} Fang</small></span>${bars(o.x, 2)}<span>${sgn(o.x)}</span></div>`).join("")}</div>` : ""}
+    ${e ? `<div><h3>${esc(e.say)}: ${sgn(e.x)} EPA</h3>${e.pro == null ? "" : `<p class="note">Profi auf demselben Play ${sgn(e.pro)}</p>`}${e.opts.map(o => `<div class="row ${o.me ? "me" : ""}"><span>${esc(o.n)}<small>${pct(o.pc)} Fang</small></span>${bars(o.x, 2)}<span>${sgn(o.x)}</span></div>`).join("")}</div>` : ""}
     <div><h3>Spielverlauf</h3><ol class="log">${G.log.slice(-9).reverse().map(li).join("")}</ol></div>
+    ${squad()}
     ${G.done ? "" : `<div class="btns"><button id="quit">Spiel abbrechen</button></div>`}`;
 }
 $("call").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   const a = b.dataset.a;
-  if (b.dataset.t) { G = MT.create(b.dataset.t, +$("qlen").value); lastEval = null; S = null; store_(); next(); }
+  if (b.dataset.g) { store.gid = b.dataset.g; store.wx = ""; save(); return menu(); }
+  if (b.dataset.t) { G = MT.create(b.dataset.t, +$("qlen").value, Math.random, { ...V, wx: store.wx || V.wx }); lastEval = null; S = null; store_(); next(); }
   else if (a === "break") { T = -S.snap / E.HZ; last = 0; to("pre"); }
   else if (a === "aud") choose(ci + 1);
   else if (a === "kick") { const k = G.log.at(-1); MT.kick(G, M, C.type); store_(); lastEval = null; const l = G.log[G.log.indexOf(k) + 1]; shot = { kind: "kick" }; to("over"); $("say").textContent = l ? l.txt : ""; $("say").hidden = false; timer = setTimeout(next, 1700); }
@@ -244,6 +273,7 @@ $("call").addEventListener("click", e => {
   else if (a === "on") next();
   else if (a === "new") { G = null; menu(); }
 });
+$("call").addEventListener("change", e => { if (e.target.id === "wx") { store.wx = e.target.value; save(); setGame(store.gid, store.wx); scene(S); } });
 let quitAt = 0;
 $("panel").addEventListener("click", e => {
   if (e.target.id !== "quit") return;
@@ -269,7 +299,7 @@ function panel() {
     el.innerHTML = `<div><h2>${esc(S.qb.replace(".", ". "))}</h2><p>${TEAM[S.off].name} im Angriff, Snap ${list.indexOf(S) + 1} von ${list.length} in Serie ${store.serie}</p></div>
       <p>${again ? "Diesen Snap kennst du schon. Er zählt nicht noch einmal." : "Lies die Coverage, dann Snap. Weich dem Druck mit dem Joystick aus und wirf: Receiver antippen oder seine Zahl drücken. Der Ball wird automatisch in den Lauf gespielt."}</p>
       <div class="vs"><div><span>${esc(p.name)}, EPA/Attempt</span><b>${st.n ? sgn(st.x) : "–"}</b></div><div><span>Profi, gleiche Snaps</span><b>${st.n ? sgn(st.pro) : "–"}</b></div></div>
-      <p class="note">${n} von ${list.length} Snaps der Serie gewertet. Leertaste: Snap, 1 bis ${S.recv.length}: Wurf, X: wegwerfen, WASD oder Pfeile: laufen. Maus an den Rand oder Wischen: umsehen.</p>`;
+      <p class="note">${n} von ${list.length} Snaps der Serie gewertet. Leertaste: Snap, 1 bis ${S.recv.length}: Wurf, X: wegwerfen, WASD oder Pfeile: laufen. Vor dem Snap: mit WASD, Joystick oder Ziehen umsehen.</p>`;
     return;
   }
   const P = pro[S.id], d = shot.x - P.x, v = shot.v, tgt = P.kind === "throw" ? S.players[S.target].name : null;
@@ -287,7 +317,7 @@ function panel() {
 // ---------- Rangliste ----------
 function ranks() {
   const gs = store.players.flatMap(p => (p.g || []).map(q => ({ ...q, name: p.name, me: p === me() }))).sort((a, b) => (b.pf - b.pa) - (a.pf - a.pa) || b.x - a.x).slice(0, 12);
-  $("games").innerHTML = gs.length ? gs.map((q, i) => `<div class="row ${q.me ? "me" : ""}"><span>${i + 1}. ${esc(q.name)}<small>${MT.NAME[q.team]}, ${q.cmp}/${q.att}, ${q.yds} yd, ${q.td} TD, ${q.int} INT</small></span>${bars(q.x - q.pro, 1)}<span>${q.pf}:${q.pa}<small>${sgn(q.x - q.pro)}</small></span></div>`).join("") : `<p>Spiel eine Partie zu Ende, dann steht sie hier.</p>`;
+  $("games").innerHTML = gs.length ? gs.map((q, i) => `<div class="row ${q.me ? "me" : ""}"><span>${i + 1}. ${esc(q.name)}<small>${venue(q.gid).title}, ${WX[q.wx] || WX.clear}</small><small>${MT.NAME[q.team]}, ${q.cmp}/${q.att}, ${q.yds} yd, ${q.td} TD, ${q.int} INT</small></span>${bars(q.x - q.pro, 1)}<span>${q.pf}:${q.pa}<small>${sgn(q.x - q.pro)}</small></span></div>`).join("") : `<p>Spiel eine Partie zu Ende, dann steht sie hier.</p>`;
   const rows = store.players.map(p => ({ p, st: stats(p) })).filter(o => o.st.n).map(o => ({ name: o.p.name, me: o.p === me(), n: o.st.n, x: o.st.x, d: o.st.x - o.st.pro }));
   rows.push({ name: "Profi (Brady, Smith)", n: SN.length, x: mean(SN.map(s => pro[s.id].x)), d: 0 });
   rows.sort((a, b) => b.d - a.d);
@@ -345,7 +375,7 @@ function paint(g, k, X, Y, off, deff) {
   const l = X(E.WIDTH), r = X(0);
   for (let x = 10; x < 110; x += 5) { g.fillStyle = (x / 5) % 2 ? "#2a7c40" : "#257239"; g.fillRect(l, Y(x + 5), r - l, 5 * k + 1); }
   for (const [x, t] of [[110, deff], [0, off]]) {
-    g.fillStyle = TEAM[t].trim; g.fillRect(l, Y(x + 10), r - l, 10 * k);
+    g.fillStyle = t === "LA" ? TEAM[t].shirt : TEAM[t].trim; g.fillRect(l, Y(x + 10), r - l, 10 * k);
     g.save(); g.fillStyle = "#ffffffd0"; g.font = `${7 * k}px "Jersey 15", monospace`; g.textAlign = "center"; g.textBaseline = "middle";
     g.translate(X(E.WIDTH / 2), Y(x + 5)); g.fillText(TEAM[t].name, 0, 0); g.restore();
   }
@@ -441,7 +471,9 @@ function draw() {
   }
 }
 // Blick aus dem Helm: WebGL zeichnet die Szene, dieses Canvas die Schilder darüber
-const look = { x: 0, drag: null };
+const look = { x: 0, drag: null, turn: 0, tilt: 0 };
+const free = () => V3 && (phase === "pre" || phase === "huddle");      // vor dem Snap frei umsehen, auch nach hinten
+function gaze() { look.turn = look.tilt = 0; }
 function draw3d() {
   const at = p => pos(p), v = shot?.v, o = raw(), rest = idle();
   let b = null, h = 0, held = false;
@@ -462,15 +494,24 @@ function draw3d() {
     const u = Math.max(0, T / .5), q = at(S.qbp), y0 = S.ball[S.snap].y;
     b = { x: S.los + (q.x + .5 - S.los) * u, y: y0 + (q.y - y0) * u }; h = .2 + 1.1 * u;
   } else held = phase === "live" || shot?.kind === "sack" || shot?.kind === "scramble";
-  const tags = V3.render({ huddle: rest, phase, T, at, ball: b, h, held, look: look.x, sinceEnd: performance.now() - sackAt,
+  const tags = V3.render({ huddle: rest, phase, T, at, ball: b, h, held, look: look.x, turn: look.turn, tilt: look.tilt, all: phase === "pre", sinceEnd: performance.now() - sackAt,
     sack: phase === "over" && shot.kind === "sack", target: v ? v.r : o && T > S.relT && S.target != null ? S.players[S.target] : null, thrown: v && phase !== "live" ? T - v.t : o ? T - S.relT : -1 });
   g.clearRect(0, 0, W, H);
-  const list = rest || S.live?.run ? [] : S.run && phase === "pre" ? [S.players[S.target]] : o ? (S.target != null ? [S.players[S.target]] : []) : S.recv;
+  const list = rest || S.live?.run || S.keep ? [] : S.run && phase === "pre" ? [S.players[S.target]] : o ? (S.target != null ? [S.players[S.target]] : []) : S.recv;
   list.forEach((r, i) => {
     const q = tags.get(r.i), txt = o || S.run ? r.name : String(i + 1), hot = o || S.run || v?.r === r;
     live[r.i] = q;
     if (q.side) edge(q.side, q.sy, txt, hot); else label(q.sx, q.sy, txt, hot);
   });
+  if (phase === "pre") scout(tags);
+}
+// Vor dem Snap: wen du ansiehst, der bekommt Name und Attribute
+function scout(tags) {
+  let best = null, bd = Math.min(W, H) * .16;
+  for (const p of S.players) { const q = tags.get(p.i); if (!q || q.side || q.D < 2) continue; const d = Math.hypot(q.sx - W / 2, (q.ry + q.by) / 2 - H * .5) + q.D * .6; if (d < bd) { bd = d; best = p; } }
+  if (!best) return;
+  const q = tags.get(best.i), k = best.a ? Object.entries(best.a).map(([a, v]) => `${ATT[a]} ${v}`).join("  ") : "", y = Math.max(96, Math.min(H * .62, q.ry - 44));
+  chip(Math.max(110, Math.min(W - 110, q.sx)), y - (k ? 13 : 0), `${best.num} ${best.full || best.name}, ${best.pos}`, false, 16); if (k) chip(Math.max(110, Math.min(W - 110, q.sx)), y + 13, k, true, 14);
 }
 const label = (x, y, txt, hot) => chip(x, y, txt, hot, 18);
 function edge(side, y, txt, hot) {      // Receiver außerhalb des Blickfelds
@@ -483,6 +524,7 @@ function move(dt) {
   const n = Math.max(1, Math.hypot(x, y)), a = V3 ? V3.yaw() : 0; x /= n; y /= n;
   return E.step(S, T, dt, y * Math.cos(a) - x * Math.sin(a), y * Math.sin(a) + x * Math.cos(a));   // Stick relativ zur Blickrichtung
 }
+function turnHead(a, b) { look.turn = Math.max(-2.95, Math.min(2.95, look.turn + a)); look.tilt = Math.max(-.6, Math.min(.65, look.tilt + b)); }
 let raf = 0;
 function kick() { if (!raf) raf = requestAnimationFrame(frame); }
 function frame(now) {
@@ -490,6 +532,11 @@ function frame(now) {
   if (!S) return;
   const run = ["live", "air", "carry", "run", "orig"].includes(phase) || (S.run && phase === "over") || (phase === "pre" && T < -0.4);
   let out = false;
+  if (phase === "pre") {
+    const d = frame.t ? Math.min(.05, (now - frame.t) / 1000) : 0, x = stick.x + keys.has("r") - keys.has("l"), y = stick.y + keys.has("u") - keys.has("d");
+    turnHead(-x * 2.3 * d, y * 1.1 * d);
+  }
+  frame.t = now;
   if (run) {
     const t0 = T;
     T += last ? Math.min(.05, (now - last) / 1000) * (raw() || phase === "pre" ? 1 : speed) : 0; last = now;
@@ -516,6 +563,7 @@ $("bar").addEventListener("click", e => {
 // pointerdown statt click: beim Wurf zählt jede Zehntelsekunde
 $("bar").addEventListener("pointerdown", e => { const b = e.target.closest("[data-r]"); if (b) { e.preventDefault(); release(b.dataset.r === "w" ? "w" : +b.dataset.r); } });
 cv.addEventListener("pointerdown", e => {
+  if (free()) { look.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, free: true }; cv.setPointerCapture(e.pointerId); return; }
   if (phase !== "live") return;
   const b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
   if (V3 && e.pointerType !== "mouse") { look.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: look.x, far: false }; cv.setPointerCapture(e.pointerId); }
@@ -533,19 +581,21 @@ function pick(x, y) {
 }
 cv.addEventListener("pointermove", e => {
   const d = look.drag;
-  if (d && d.id === e.pointerId) {
+  if (d?.free && d.id === e.pointerId) {               // Bild ziehen: volle Bildbreite dreht gut 130 Grad
+    const k = 2.4 / Math.max(360, Math.min(W, 900)); turnHead((e.clientX - d.x) * k, phase === "pre" ? (e.clientY - d.y) * k : 0); d.x = e.clientX; d.y = e.clientY;
+  } else if (d && d.id === e.pointerId) {
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) d.far = true;
     if (d.far) look.x = Math.max(-1, Math.min(1, d.x0 - (e.clientX - d.x) / W * 2));
   }
 });
 cv.addEventListener("pointerup", e => {
   const d = look.drag; if (!d || d.id !== e.pointerId) return;
-  look.drag = null; if (d.far) return;
+  look.drag = null; if (d.far || d.free) return;
   const b = cv.getBoundingClientRect(); pick(e.clientX - b.left, e.clientY - b.top);
 });
 cv.addEventListener("pointercancel", () => { look.drag = null; });
 $("stage").addEventListener("pointermove", e => {       // Maus: Mitte ist ruhig, zum Rand dreht der Kopf mit
-  if (e.pointerType !== "mouse" || e.target.closest("#joy")) return;
+  if (e.pointerType !== "mouse" || look.drag || e.target.closest("#joy")) return;
   const b = cv.getBoundingClientRect(), u = (e.clientX - b.left) / W * 2 - 1;
   look.x = Math.sign(u) * Math.max(0, Math.abs(u) - .3) / .7;
 });
@@ -569,7 +619,7 @@ let onScreen = true;
 new IntersectionObserver(l => { onScreen = l.at(-1).isIntersecting; if (onScreen) kick(); }).observe($("stage"));
 addEventListener("keydown", e => {
   if (DIR[e.code] && (phase === "live" || phase === "pre") && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    if (phase === "live" || onScreen && e.code.startsWith("Key")) { keys.add(DIR[e.code]); e.preventDefault(); return; }
+    if (phase === "live" || onScreen && (e.code.startsWith("Key") || /Left|Right/.test(e.code))) { keys.add(DIR[e.code]); e.preventDefault(); return; }
   }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code === "Space" || e.key === "Enter") {
@@ -611,7 +661,7 @@ $("imp").onclick = () => {
     const t = $("code").value.trim(); if (!t.startsWith("QB1.")) throw 0;
     const o = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.slice(4)), c => c.charCodeAt(0)))), r = {};
     for (const [k, v] of Object.entries(o.r || {})) if (k in pro && Number.isFinite(v) && Math.abs(v) < 10) r[k] = v;
-    const gs = (Array.isArray(o.g) ? o.g : []).slice(0, 6).filter(q => q && q.team in TEAM).map(q => { const c = { team: q.team }; for (const k of ["pf", "pa", "n", "x", "pro", "cmp", "att", "yds", "td", "int"]) { c[k] = +q[k]; if (!Number.isFinite(c[k]) || Math.abs(c[k]) > 2000) throw 0; } return c; });
+    const gs = (Array.isArray(o.g) ? o.g : []).slice(0, 6).filter(q => q && q.team in TEAM).map(q => { const c = { team: q.team, gid: venue(q.gid).id, wx: q.wx in WX ? q.wx : "clear" }; for (const k of ["pf", "pa", "n", "x", "pro", "cmp", "att", "yds", "td", "int"]) { c[k] = +q[k]; if (!Number.isFinite(c[k]) || Math.abs(c[k]) > 2000) throw 0; } return c; });
     const name = String(o.n).slice(0, 20); if ((!Object.keys(r).length && !gs.length) || !name) throw 0;
     store.players = store.players.filter(p => !(p.remote && p.name === name));
     store.players.push({ id: "r" + Date.now().toString(36), name, r, g: gs, seen: [], remote: true });
@@ -624,8 +674,8 @@ async function start(hot) {
   if (valid(hot)) restore(hot);
   try {
     const get = async f => { const r = await fetch(f); if (!r.ok) throw Error(f); return r.json(); };
-    const [m, raw] = await Promise.all([get("model.json"), get("snaps.json")]);
-    M = m; LIB = raw; SN = raw.filter(q => !q.run).map(q => E.decode(q));
+    const [m, raw, ...d] = await Promise.all([get("model.json"), get("snaps.json"), ...GAMES.map(q => get(`games/${q.id}.json`))]);
+    M = M0 = m; LIB = RAW = raw; GAMES.forEach((q, i) => { DATA[q.id] = d[i]; }); SN = raw.filter(q => !q.run).map(q => E.decode(q));
     for (const s of SN) pro[s.id] = { ...E.evalPro(M, s), off: s.off };
   } catch { $("say").textContent = "Daten konnten nicht geladen werden. Bitte neu laden."; return; }
   try { V3 = (await import("./view3d.js")).create($("gl"), $("mask"), TEAM, paint); }

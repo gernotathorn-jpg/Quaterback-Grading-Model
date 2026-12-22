@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Snap gegen den Profi</title>
-<meta name="claude:search" content="Ein Quarterback-Spiel auf Deutsch in pixeliger 3D-Grafik, gesehen durch die Facemask: Man spielt Chiefs gegen Patriots 2017 als ganzes Spiel, der Coach sagt im Huddle Spielzüge passend zur Lage an, man bewegt den QB per Joystick und wirft. Grundlage sind echte Bewegungsdaten. Würfe werden in Expected Points mit Tom Brady oder Alex Smith verglichen, mit Rangliste. Football-Simulator im Stil von Retro Bowl.">
+<meta name="claude:search" content="Ein Quarterback-Spiel auf Deutsch in pixeliger 3D-Grafik, gesehen durch die Facemask: Man spielt Chiefs gegen Patriots 2017, Chiefs gegen Rams 2018 oder Ravens gegen Bills in den Playoffs 2025 als ganzes Spiel mit Regen und Schnee, der Coach sagt im Huddle Spielzüge passend zur Lage an, man bewegt den QB per Joystick und wirft. Grundlage sind echte Bewegungsdaten. Würfe werden in Expected Points mit Tom Brady oder Alex Smith verglichen, mit Rangliste. Football-Simulator im Stil von Retro Bowl.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jersey+15&family=Saira:wght@400;600&display=swap">
 <style>
@@ -30,7 +30,7 @@ button{cursor:pointer;font:400 22px/1.1 var(--head);border:3px solid #0a0d12;box
 #sit{position:absolute;left:12px;top:12px;background:#0b140f;color:#fff;border-radius:0;padding:8px 14px;font:400 20px/1.2 var(--head);pointer-events:none}
 #sit b{display:block;font-size:28px;font-weight:400}
 [data-m=game] #sit{left:50%;transform:translateX(-50%);top:10px;display:flex;padding:0;border:3px solid #0a0d12;white-space:nowrap;width:max-content}
-#sit .tm{display:grid;grid-template-columns:auto auto;gap:0 10px;align-items:center;padding:4px 12px;background:#14284b;opacity:.8}#sit .KC{background:#b3122a}#sit .has{opacity:1;box-shadow:inset 0 -4px 0 var(--flag)}
+#sit .tm{display:grid;grid-template-columns:auto auto;gap:0 10px;align-items:center;padding:4px 12px;background:#14284b;opacity:.8}#sit .has{opacity:1;box-shadow:inset 0 -4px 0 var(--flag)}
 #sit strong{font-size:34px;line-height:1;font-weight:400}#sit i{grid-column:1/-1;font:10px/8px monospace;letter-spacing:2px;height:8px;color:var(--flag)}#sit .ck{padding:4px 12px;font-size:18px;line-height:1}#sit .ck b{font-size:27px;line-height:1}
 #call{position:absolute;inset:76px 10px 10px;display:flex;align-items:flex-end;justify-content:center;pointer-events:none}
 .pc{pointer-events:auto;background:#f4f1e4;color:#14201a;border:4px solid #0a0d12;box-shadow:0 0 0 4px #7b828c;padding:14px 18px;width:min(620px,100%);max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:10px}
@@ -39,12 +39,15 @@ button{cursor:pointer;font:400 22px/1.1 var(--head);border:3px solid #0a0d12;box
 .play{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:start}#dia{width:264px;height:168px;border:3px solid #0a0d12}
 .play ul,.pc ol,.log{list-style:none;margin:6px 0 0;padding:0;font-size:15px;line-height:1.5}.play li span{color:#5a6a60}.play .hot{background:var(--flag);font-weight:600;padding-inline:6px;margin-inline:-6px}.play .hot span{color:inherit}
 #tick{height:200px;overflow:auto;font-size:16px}#tick li,.log li{padding:3px 0}#tick span,.log span{font:400 17px var(--head);opacity:.65;margin-right:6px}#tick .big,.log .big{font-weight:600}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}.tabs button{flex:1 1 150px;padding:6px 8px}.tabs [aria-pressed=true]{background:#14201a!important;color:#fff!important}.pc small{display:block;font:400 17px/1 Saira,sans-serif;font-size:14px}.pick .go{flex-basis:130px}.set{display:grid;grid-template-columns:3fr 2fr;gap:10px}.set select{display:block;width:100%}
+.play em{font:400 17px/1 var(--head);color:#0b5a2c;white-space:nowrap}.play .hot em{color:inherit}.hint{background:#0b140fd0;color:#fff;font:400 22px/1.1 var(--head);padding:8px 14px;align-self:center}
+summary{cursor:pointer;font:400 27px/1.2 var(--head)}.att{width:100%;border-collapse:collapse;font-size:15px;margin:6px 0 10px;table-layout:fixed}.att th{text-align:left;font-weight:400}.att td{width:3em;text-align:right;font-variant-numeric:tabular-nums}.att thead{color:var(--mute);font-size:13px;border-bottom:1px solid var(--line)}.att .top{font-weight:600;color:var(--up)}#squad h3{margin-top:14px}
 .pc table{border-collapse:collapse;width:100%;font-size:16px}.pc td,.pc th{padding:4px 8px 4px 0;border-bottom:2px solid #14201a30;text-align:left}
 #say{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);font:400 clamp(36px,6vw,68px)/1 var(--head);color:#fff;background:#0b140fe0;padding:12px 24px;border:4px solid #fff;text-align:center;pointer-events:none;width:max-content;max-width:88%}
 #bar{position:absolute;left:0;right:0;bottom:12px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding:0 10px}
 #bar button{padding:6px 12px}
 #bar .go{font:400 34px/1 var(--head);min-height:56px;padding:8px 32px}
-#stage[data-phase=live]{user-select:none;-webkit-user-select:none}#stage[data-phase=live] #cv{touch-action:none}
+#stage[data-phase=live]{user-select:none;-webkit-user-select:none}#stage[data-phase=live] #cv,#stage[data-phase=pre] #cv{touch-action:none}#stage[data-phase=huddle] #cv{touch-action:pan-y}#stage[data-phase=pre] #cv{cursor:grab}
 #joy{position:absolute;left:18px;bottom:18px;width:132px;height:132px;background:#0b140fb0;border:4px solid #ffffffb0;clip-path:polygon(24px 0,calc(100% - 24px) 0,calc(100% - 24px) 12px,calc(100% - 12px) 12px,calc(100% - 12px) 24px,100% 24px,100% calc(100% - 24px),calc(100% - 12px) calc(100% - 24px),calc(100% - 12px) calc(100% - 12px),calc(100% - 24px) calc(100% - 12px),calc(100% - 24px) 100%,24px 100%,24px calc(100% - 12px),12px calc(100% - 12px),12px calc(100% - 24px),0 calc(100% - 24px),0 24px,12px 24px,12px 12px,24px 12px);touch-action:none;cursor:grab;display:none;-webkit-tap-highlight-color:transparent}
 #joy i{position:absolute;inset:36px;background:#8a4420;border:4px solid #fff;box-shadow:inset -8px -8px 0 #5c2b12;pointer-events:none}
 #stage[data-phase=pre] #joy,#stage[data-phase=live] #joy{display:block}
@@ -78,7 +81,7 @@ label{font-weight:600;font-size:15px}
 a{color:inherit}
 @media(max-width:899px){#game{grid-template-columns:minmax(0,1fr)}#stage{height:66vh}aside{max-height:none}.two{grid-template-columns:minmax(0,1fr)}header h1{font-size:34px}}
 @media(max-width:480px){header div{width:100%;flex-wrap:nowrap}header select{flex:1 1 0;padding:6px 6px}#mode{flex-grow:1.5}header{padding-block:8px}#bar button{padding:6px 9px;font-size:20px}#stage[data-phase=live] #bar span{display:none}#stage[data-phase=live] #bar button{width:52px;height:52px;font:400 30px/1 var(--head)}#stage[data-phase=live] #bar{max-width:176px;left:auto}#sit{font-size:15px;padding:6px 10px}#sit b{font-size:20px}}
-@media(max-width:600px){#call{inset:66px 6px 6px}.pc{padding:10px 12px;gap:8px}.pc .hd{margin:-10px -12px 0;padding:6px 12px;font-size:19px}.pc .say{font-size:22px}.play{gap:10px}#dia{width:154px;height:98px}.play ul{font-size:13.5px;line-height:1.35}.pc h3{font-size:25px}[data-m=game] #sit .tm,[data-m=game] #sit .ck{padding:3px 8px}#sit strong{font-size:27px}[data-m=game] #sit .tm b{font-size:22px}[data-m=game] #sit .ck b{font-size:22px}[data-m=game] #sit .ck{font-size:16px}#tick{height:170px}}
+@media(max-width:600px){.tabs{gap:4px}.tabs button{flex:1 1 90px;font-size:18px;padding:5px 2px}.pick .go{font-size:27px;padding:6px}.set select{padding:6px 8px}#call{inset:66px 6px 6px}.pc{padding:10px 12px;gap:8px}.pc .hd{margin:-10px -12px 0;padding:6px 12px;font-size:19px}.pc .say{font-size:22px}.play{gap:10px}#dia{width:154px;height:98px}.play ul{font-size:13.5px;line-height:1.35}.pc h3{font-size:25px}[data-m=game] #sit .tm,[data-m=game] #sit .ck{padding:3px 8px}#sit strong{font-size:27px}[data-m=game] #sit .tm b{font-size:22px}[data-m=game] #sit .ck b{font-size:22px}[data-m=game] #sit .ck{font-size:16px}#tick{height:170px}}
 </style>
 </head>
 <body>
@@ -123,6 +126,9 @@ a{color:inherit}
     <h2>So wird bewertet</h2>
     <div class="note" style="max-width:none;columns:2 340px;column-gap:48px;font-size:15px">
       <p>Die Bewegungen sind echte Trackingdaten (10 Bilder pro Sekunde) aus Chiefs @ Patriots vom 7. September 2017, dem Spiel, das die NFL in ihrem offenen Big-Data-Bowl-Archiv bereitstellt.</p><br>
+      <p>Für Chiefs @ Rams 2018 und Ravens @ Bills 2025 gibt es kein freies Tracking. Dort sind Spielzug, Personal, Ziel, Wurftiefe und Raumgewinn echt. Die Laufwege leiht sich jeder Spielzug vom ähnlichsten getrackten Spielzug aus Chiefs @ Patriots.</p><br>
+      <p>Attribute kommen aus echten Zahlen der jeweiligen und der vorigen Saison: Tempo aus dem 40-Yard-Dash, Präzision aus Completion % über Erwartung, Wurfkraft aus den weitesten Würfen, Hände aus der Fangquote über Erwartung, Pass Rush aus Sacks und QB-Hits, Deckung aus verteidigten Pässen und Rating. Fehlende Werte sind nach Position geschätzt, die Line hat nur einen Teamwert. Attribute ändern Abstände, Druck, Wurfchancen und Yards nach dem Fang. Wie stark, ist gesetzt.</p><br>
+      <p>Regen und Schnee senken die Fangchance so, wie es die Pässe von 2022 bis 2024 zeigen, Schnee auch die Field Goals. Dazu beschleunigt der QB auf nassem Boden langsamer. In den Duell-Serien gibt es weder Wetter noch Attribute.</p><br>
       <p>Im ganzen Spiel stammen alle Spielzüge aus dieser Partie, an die aktuelle Yardline versetzt und zum Teil gespiegelt. Ob Lauf oder Pass kommt, folgt der Tendenz der NFL-Coaches bei Down, Distanz, Spielstand und Uhr. Läufe bringen die echten Yards. Den Gegner simuliert dasselbe Modell. Fouls gibt es keine. Die Sprüche des Coaches sind erfunden.</p><br>
       <p>Im Moment deines Wurfs berechnet das Modell Fangpunkt, Abstand zum Verteidiger, Wurfbahn und Druck. Daraus folgen die Chancen auf Fang und Interception. Jeder Ausgang hat einen Expected-Points-Wert; der gewichtete Schnitt minus die EP vor dem Snap ist deine EPA. Der Profi wird mit derselben Formel bewertet. Der Ausgang auf dem Feld wird gewürfelt und ändert die Wertung nicht.</p><br>
       <p>Fang- und INT-Modell stammen aus rund 54.000 Pässen (2022 bis 2024), das EP-Modell aus nflfastR. Bis zum echten Wurf ist alles Original. Danach laufen die Routen echt weiter, die Coverage und der Pass Rush werden simuliert. Bewegst du den QB selbst, folgen dir Line und Pass Rush ab diesem Moment. Würfe von außerhalb der Pocket bewertet das Modell wie solche Würfe in echten Spielen. Wie stark Abstand und zusätzliche Verteidiger wirken, ist teils gesetzt.</p><br>
