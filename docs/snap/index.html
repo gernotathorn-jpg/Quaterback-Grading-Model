@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Snap gegen den Profi</title>
+<meta name="claude:search" content="Ein Quarterback-Spiel auf Deutsch: echte NFL-Snaps aus Chiefs gegen Patriots 2017 laufen als Draufsicht mit allen 22 Spielern, man wählt per Klick oder Zahlentaste den Receiver. Jeder Wurf wird in Expected Points bewertet und mit Tom Brady oder Alex Smith verglichen. Mit Rangliste für mehrere Spieler. Football-Simulator, QB-Trainer, EPA-Quiz.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;700&family=Saira:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1a12);--ink:light-dark(#11211a,#eef5ef);--mute:light-dark(#4d5f55,#a5b8ab);
+--line:light-dark(#d3ddd5,#294033);--soft:light-dark(#eef4ef,#16291d);--turf:#1f6b35;--flag:#ffd21f;--up:light-dark(#0b7a3b,#5fd88c);--down:light-dark(#b8231a,#ff8a7d);
+--head:"Saira Condensed","Arial Narrow",sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Saira,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:var(--head);line-height:1.05;margin:0;font-weight:700}
+h2{font-size:34px}h3{font-size:22px}p{margin:0}
+header{background:#0f3a1d;color:#fff;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;justify-content:space-between;padding:10px max(16px,3vw)}
+header h1{font-size:32px}
+header div{display:flex;gap:8px;flex-wrap:wrap}
+button,select,input{font:inherit;font-size:16px;min-height:44px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:6px 14px}
+button{cursor:pointer;font-weight:600}button:hover{border-color:currentColor}
+:focus-visible{outline:3px solid var(--flag);outline-offset:2px}
+.go{background:var(--flag);color:#17210f;border-color:var(--flag)}
+[hidden]{display:none!important}
+#game{display:grid;grid-template-columns:minmax(0,1fr) 380px;background:var(--turf)}
+#stage{position:relative;height:min(82vh,820px);min-height:440px}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:manipulation}
+#sit{position:absolute;left:12px;top:12px;background:#0b140ff0;color:#fff;border-radius:6px;padding:8px 14px;font:600 17px/1.3 var(--head);pointer-events:none}
+#sit b{display:block;font-size:24px}
+#say{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);font:700 clamp(34px,6vw,60px)/1 var(--head);color:#fff;background:#0b140fe0;padding:12px 24px;border-radius:8px;text-align:center;pointer-events:none}
+#bar{position:absolute;left:0;right:0;bottom:12px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding:0 10px}
+#bar button{padding:6px 12px;box-shadow:0 2px 0 #0006}
+#bar .go{font:700 24px/1 var(--head);min-height:56px;padding:8px 32px}
+aside{background:var(--bg);padding:20px;display:flex;flex-direction:column;gap:16px;overflow:auto;max-height:max(440px,min(82vh,820px))}
+.vs{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px}
+.vs span,.k span{color:var(--mute);font-size:14px;display:block}
+.vs b{font:700 44px/1 var(--head)}
+.k{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;border-block:1px solid var(--line);padding-block:10px}
+.k b{font:700 22px/1.1 var(--head)}
+.up{color:var(--up)}.down{color:var(--down)}
+.row{display:grid;grid-template-columns:minmax(84px,8.5em) minmax(0,1fr) 3.6em;gap:10px;align-items:center;padding-block:5px;font-size:15px}
+.row>:last-child{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.row small{display:block;color:var(--mute);font-size:13px;line-height:1.2}
+.track{position:relative;height:16px;background:var(--soft)}
+.track::after{content:"";position:absolute;inset-block:-4px;left:50%;width:2px;background:var(--ink)}
+.track i{position:absolute;inset-block:0;background:var(--mute)}
+.me .track i{background:var(--flag);box-shadow:inset 0 0 0 1px #0005}.me>:first-child{font-weight:600}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+.note{color:var(--mute);font-size:14px;max-width:68ch}
+main section{padding:clamp(28px,4vw,56px) max(16px,3vw)}
+main section>*{max-width:1240px;margin-inline:auto}
+main section>div,main section>p.note{margin-top:18px}main section>p.note{max-width:1240px}
+#rank{background:var(--soft)}#rank .track{background:var(--bg)}
+.two{display:grid;grid-template-columns:3fr 2fr;gap:32px 48px}
+#board .row,#season .row{grid-template-columns:minmax(110px,13em) minmax(0,1fr) 4em;border-bottom:1px solid var(--line);padding-block:8px}
+#season{columns:2 340px;column-gap:48px}#season .row{break-inside:avoid;padding-block:4px}
+.duel{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}.duel b{font:700 40px/1 var(--head);display:block}
+textarea{width:100%;min-height:76px;font:14px/1.4 ui-monospace,monospace;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:8px}
+label{font-weight:600;font-size:15px}
+a{color:inherit}
+@media(max-width:899px){#game{grid-template-columns:minmax(0,1fr)}#stage{height:66vh}aside{max-height:none}.two{grid-template-columns:minmax(0,1fr)}header h1{font-size:28px}}
+@media(max-width:480px){header select{max-width:160px}#bar button{padding:6px 9px;font-size:15px}#sit{font-size:15px;padding:6px 10px}#sit b{font-size:20px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Snap gegen den Profi</h1>
+  <div>
+    <select id="who" aria-label="Spieler"></select>
+    <select id="serie" aria-label="Serie"></select>
+    <select id="tempo" aria-label="Tempo"><option value="1">Echtzeit</option><option value="0.5">Zeitlupe, ohne Wertung</option></select>
+  </div>
+</header>
+<div id="game">
+  <div id="stage">
+    <canvas id="cv" role="img" aria-label="Spielfeld von oben"></canvas>
+    <div id="sit"></div><div id="say" role="status">Snaps werden geladen</div><div id="bar"></div>
+  </div>
+  <aside id="panel" aria-live="polite"></aside>
+</div>
+<main>
+  <section id="rank">
+    <h2>Rangliste</h2>
+    <p class="note">Differenz der Expected Points pro Attempt zum Profi auf genau denselben Snaps. Der Strich ist der Profi. Nur der erste Versuch je Snap zählt, Sacks und weggeworfene Bälle zählen als Attempt.</p>
+    <div class="two">
+      <div><div id="board"></div></div>
+      <div>
+        <h3 id="duelT"></h3><div class="duel" id="duel" style="margin-block:14px 28px"></div>
+        <h3>Mitspieler</h3>
+        <form id="add" class="btns" style="margin-block:10px"><input id="newName" maxlength="20" placeholder="Name" aria-label="Name des neuen Spielers" style="flex:1 1 130px"><button>Anlegen</button><button type="button" id="del">Aktiven löschen</button></form>
+        <label for="code">Ergebnis-Code</label>
+        <textarea id="code" spellcheck="false" placeholder="Code eines Freundes einfügen"></textarea>
+        <div class="btns" style="margin-top:8px"><button id="exp">Meinen Code kopieren</button><button id="imp">Code einlesen</button></div>
+        <p class="note" id="msg" role="status" style="margin-top:8px"></p>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>Wo du in der Saison 2017 stehen würdest</h2>
+    <p class="note">Echte EPA pro Attempt, Regular Season, ab 200 Attempts, ohne Scrambles. Dein Wert ist modellierte EPA auf wenigen Snaps, also eine Einordnung und kein exakter Vergleich.</p>
+    <div id="season"></div>
+  </section>
+  <section style="padding-top:0">
+    <h2>So wird bewertet</h2>
+    <div class="note" style="max-width:none;columns:2 340px;column-gap:48px;font-size:15px">
+      <p>Die Bewegungen sind echte Trackingdaten (10 Bilder pro Sekunde) aus Chiefs @ Patriots vom 7. September 2017, dem Spiel, das die NFL in ihrem offenen Big-Data-Bowl-Archiv bereitstellt.</p><br>
+      <p>Im Moment deines Wurfs berechnet das Modell Fangpunkt, Abstand zum Verteidiger, Wurfbahn und Druck. Daraus folgen die Chancen auf Fang und Interception. Jeder Ausgang hat einen Expected-Points-Wert; der gewichtete Schnitt minus die EP vor dem Snap ist deine EPA. Der Profi wird mit derselben Formel bewertet. Der Ausgang auf dem Feld wird gewürfelt und ändert die Wertung nicht.</p><br>
+      <p>Fang- und INT-Modell stammen aus rund 54.000 Pässen (2022 bis 2024), das EP-Modell aus nflfastR. Bis zum echten Wurf ist alles Original. Danach laufen die Routen echt weiter, die Coverage und der Pass Rush werden simuliert. Wie stark Abstand und zusätzliche Verteidiger wirken, ist teils gesetzt.</p><br>
+      <p>Du siehst das Feld von oben, der Profi nicht. Besser als Brady heißt hier: bessere Wahl mit besserer Sicht.</p><br>
+      <p>Quellen: <a href="https://github.com/nfl-football-ops/Big-Data-Bowl">NFL Big Data Bowl</a>, <a href="https://github.com/nflverse/nflverse-data">nflverse</a>, FTN Data.</p>
+    </div>
+  </section>
+</main>
+<script type="module" src="game.js"></script>
+</body>
+</html>

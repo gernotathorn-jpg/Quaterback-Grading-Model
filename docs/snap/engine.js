@@ -1,0 +1,191 @@
+// Spiel- und Bewertungslogik, ohne DOM. Läuft im Browser und in Node (game/check.mjs).
+// Koordinaten: Yards, Offense greift nach rechts an. x 0..120 (Goalline 110), y 0..53.33.
+
+export const HZ = 10, WIDTH = 160 / 3;
+const TD = 6.97, SAFETY = -3.2;       // Safety: 2 Punkte plus Ballverlust
+const BALL_V = 19;                    // mittlere Ballgeschwindigkeit, yd/s
+const MAX_AIR = 62;                   // Wurfweite, yd
+export const MIN_T = 0.7;             // frühester Wurf nach dem Snap, s
+
+// Umrechnung Abstand -> Wahrscheinlichkeit "umkämpft" / "unter Druck".
+// prMid trifft die Liga-Rate auf den echten Würfen; sepMid liegt höher als die Liga (viele
+// tiefe Würfe in diesem Spiel) und ist an den Fangquoten je Wurftiefe ausgerichtet (game/check.mjs).
+export const CAL = { sepMid: 0.4, sepW: 0.35, prMid: 2.0, prW: 0.5 };
+// Setzungen, nicht aus Daten geschätzt: Aufschlag pro weiterem Verteidiger am Fangpunkt
+// und für einen Verteidiger in der Wurfbahn (Logit).
+const REACT = 0.5, CLOSE = 2.2;       // Coverage bricht zum Ball: Reaktionszeit s, Annäherung yd/s
+const EXTRA = { comp: -0.6, int: 0.7 }, LANE = { comp: -1.1, int: 1.1 };
+
+// Abstand wirkt auch jenseits von "umkämpft" (Logit je Yard, um den Liga-Schnitt der Next Gen Stats).
+// Rohschätzung aus NGS-Saisonwerten: 0.18. Höher gesetzt, weil Profis enge Receiver meist gar nicht
+// anwerfen und die Schätzung aus geworfenen Bällen den Effekt deshalb unterschätzt.
+const SEP = { slope: 0.35, mean: 2.95, cap: 5 };
+
+const sig = z => 1 / (1 + Math.exp(-z));
+const hyp = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+export function decode(raw) {
+  const path = d => {
+    const n = d.length / 2, out = new Array(n);
+    let x = 0, y = 0;
+    for (let i = 0; i < n; i++) { x += d[i]; y += d[n + i]; out[i] = { x: x / 10, y: y / 10 }; }
+    return out;
+  };
+  const s = { ...raw, los: 110 - raw.yl };
+  s.ball = path(raw.ball);
+  s.players = raw.players.map(([role, num, name, pos, d], i) => ({ i, role, num, name, pos, path: path(d) }));
+  s.qbp = s.players[0];
+  s.recv = s.players.filter(p => p.role === "R").sort((a, b) => b.path[s.snap].y - a.path[s.snap].y);
+  s.def = s.players.filter(p => p.role === "D");
+  s.relT = (s.rel - s.snap) / HZ;
+  prepare(s);
+  return s;
+}
+
+function lerpPath(p, f) {
+  f = clamp(f, 0, p.length - 1);
+  const i = Math.min(p.length - 2, Math.floor(f)), u = f - i;
+  return { x: p[i].x + (p[i + 1].x - p[i].x) * u, y: p[i].y + (p[i + 1].y - p[i].y) * u };
+}
+const vel = (p, f) => {
+  const a = lerpPath(p, f - 3), b = lerpPath(p, f);
+  return { x: (b.x - a.x) / 3 * HZ, y: (b.y - a.y) / 3 * HZ };
+};
+
+// Nach dem echten Wurf reagiert die Defense auf den Ball des Profis. Damit andere Entscheidungen
+// fair bewertet werden, folgt jeder Coverage-Verteidiger ab da seinem nächsten Receiver im selben Abstand.
+function prepare(s) {
+  const f = s.rel, qb = lerpPath(s.qbp.path, f);
+  for (const d of s.def) {
+    const p = lerpPath(d.path, f);
+    d.rush = p.x < s.los + 1 && hyp(p, qb) < 8;
+    let best = null, bd = 9;
+    for (const r of s.recv) { const q = hyp(p, lerpPath(r.path, f)); if (q < bd) { bd = q; best = r; } }
+    d.man = d.rush ? null : best;
+  }
+}
+
+// Position von Spieler p, t Sekunden nach dem Snap (kontrafaktische Welt ab dem echten Wurf).
+export function at(s, p, t) {
+  const f = s.snap + t * HZ;
+  if (f <= s.rel) return lerpPath(p.path, f);
+  if (p.role === "R") {                         // Routen bleiben echt bis zur Ankunft des Balls
+    const end = Math.max(s.arr, s.rel);
+    if (f <= end) return lerpPath(p.path, f);
+    return drift(p.path, end, f, 1.5);
+  }
+  if (p.role === "D" && p.man) {
+    const a = lerpPath(p.path, s.rel), m = lerpPath(p.man.path, s.rel), n = at(s, p.man, t);
+    return { x: a.x + n.x - m.x, y: clamp(a.y + n.y - m.y, -1, WIDTH + 1) };
+  }
+  if (p.role === "D" && p.rush) {               // Pocket bricht zusammen
+    const a = lerpPath(p.path, s.rel), q = lerpPath(s.qbp.path, s.rel), L = hyp(a, q) || 1;
+    const go = Math.min(Math.max(0, L - 0.6), 3.2 * (f - s.rel) / HZ);
+    return { x: a.x + (q.x - a.x) / L * go, y: a.y + (q.y - a.y) / L * go };
+  }
+  return drift(p.path, s.rel, f, p.role === "Q" ? 0.15 : 0.5);
+}
+function drift(path, f0, f, tau) {
+  const a = lerpPath(path, f0), v = vel(path, f0), k = tau * (1 - Math.exp(-(f - f0) / HZ / tau));
+  return { x: a.x + v.x * k, y: a.y + v.y * k };
+}
+
+export function pressureDist(s, t) {
+  const q = at(s, s.qbp, t);
+  return Math.min(...s.def.map(d => hyp(at(s, d, t), q)));
+}
+// Zeitpunkt, an dem der Sack fällt, wenn nicht geworfen wird.
+export function sackTime(s) {
+  if (s.sack) return s.relT;
+  for (let t = s.relT + 0.3; t < s.relT + 2.5; t += 0.1) if (pressureDist(s, t) < 1.1) return t;
+  return s.relT + 2.5;
+}
+
+// ---- Expected Points ----
+function frac(arr, v) {
+  v = clamp(v, arr[0], arr[arr.length - 1]);
+  let i = 0; while (i < arr.length - 2 && arr[i + 1] < v) i++;
+  return [i, (v - arr[i]) / (arr[i + 1] - arr[i])];
+}
+export function ep(m, down, ytg, yl) {
+  yl = clamp(yl, 1, 99); ytg = Math.min(ytg, yl);
+  const g = m.ep[down - 1], [i, u] = frac(m.ytg, ytg), [j, v] = frac(m.yl, yl);
+  return (g[i][j] * (1 - v) + g[i][j + 1] * v) * (1 - u) + (g[i + 1][j] * (1 - v) + g[i + 1][j + 1] * v) * u;
+}
+// EP nach einem Raumgewinn von y Yards aus der Situation von s
+export function epAfter(m, s, y) {
+  const yl = s.yl - y;
+  if (yl <= 0) return TD;
+  if (yl >= 100) return SAFETY;
+  if (y >= s.ytg) return ep(m, 1, 10, yl);
+  if (s.down === 4) return -ep(m, 1, 10, 100 - yl);
+  return ep(m, s.down + 1, s.ytg - y, yl);
+}
+export const epBefore = (m, s) => ep(m, s.down, s.ytg, s.yl);
+
+// ---- Wurf ----
+export function evalThrow(m, s, r, t) {
+  const q = at(s, s.qbp, t);
+  let tf = 0.5, c;
+  for (let k = 0; k < 12; k++) { c = at(s, r, t + tf); tf = Math.max(0.3, hyp(q, c) / BALL_V); }
+  const dist = hyp(q, c), ay = c.x - s.los;
+  const raw = Math.min(...s.def.map(d => hyp(at(s, d, t + tf), c)));
+  const open = SEP.slope * (Math.min(raw, SEP.cap) - SEP.mean);
+  const gain = d => d.rush ? 0 : CLOSE * Math.max(0, tf - REACT);
+  const ds = s.def.map(d => Math.max(0.3, hyp(at(s, d, t + tf), c) - gain(d))).sort((a, b) => a - b), sep = ds[0];
+  // Wurfbahn: Parabel mit echter Flugzeit; Verteidiger, der den Ball in Reichweite kreuzt
+  const peak = 10.7 * tf * tf / 8;
+  let lane = false;
+  for (const d of s.def) {
+    if (d.rush) continue;
+    for (let u = 0.25; u < 0.88 && !lane; u += 0.06) {
+      const h = 2 * (1 - u) + 1.4 * u + 4 * peak * u * (1 - u);
+      if (h < 2.9 && hyp(at(s, d, t + tf * u), { x: q.x + (c.x - q.x) * u, y: q.y + (c.y - q.y) * u }) < 0.9) lane = true;
+    }
+  }
+  const con = sig((CAL.sepMid - sep) / CAL.sepW), press = pressureDist(s, t);
+  const pr = sig((CAL.prMid - press) / CAL.prW);
+  const X = [1, ay, Math.max(ay - 15, 0), Math.min(ay, 0), con, pr, con * ay / 10];
+  const extra = ds.slice(1).filter(v => v < 2.2).length;
+  const lin = (w, k, o) => sig(X.reduce((a, v, i) => a + v * w[i], o) + extra * EXTRA[k] + (lane ? LANE[k] : 0));
+  let pc = lin(m.comp, "comp", open), pi = lin(m.int, "int", -open);
+  const out = c.y < 0.7 || c.y > WIDTH - 0.7 || c.x > 119.3 || c.x < 0;
+  if (out) { pc *= 0.05; pi *= 0.1; }
+  if (dist > MAX_AIR) pc *= Math.exp(-(dist - MAX_AIR) / 4);
+  pi = Math.min(pi, 1 - pc);
+  // Wert nach Fang: gemittelt über die YAC-Dezile echter Fänge
+  let b = 0; while (b < m.ayBins.length && ay > m.ayBins[b]) b++;
+  const air = Math.round(ay), mix = (a, c) => a.map((v, i) => v * (1 - con) + c[i] * con);
+  const tight = s.yl <= 10 && air < s.yl, z = +(air > 0);
+  const yac = tight ? mix(m.yacGoal[0][z], m.yacGoal[1][z]).map(v => v * (s.yl - air)) : mix(m.yac[0][b], m.yac[1][b]);
+  const vals = yac.map(v => epAfter(m, s, air + Math.round(v)));
+  const eC = vals.reduce((a, v) => a + v, 0) / vals.length;
+  const spot = clamp(s.yl - air, -10, 99);
+  const eInt = -ep(m, 1, 10, spot <= 0 ? 80 : 100 - spot), eInc = epAfter(m, s, 0), e0 = epBefore(m, s);
+  return { r, t, tf, from: q, to: c, dist, ay: air, sep: raw, con, press, pr, lane, extra, out, pc, pi, yac,
+    eC: eC - e0, eInt: eInt - e0, eInc: eInc - e0, x: pc * eC + pi * eInt + (1 - pc - pi) * eInc - e0 };
+}
+export const evalAway = (m, s) => epAfter(m, s, 0) - epBefore(m, s);
+export function evalSack(m, s, t) {
+  const y = Math.min(0, Math.round(at(s, s.qbp, t).x - s.los));
+  return { y, x: epAfter(m, s, y) - epBefore(m, s) };
+}
+// Der Profi auf derselben Skala
+export function evalPro(m, s) {
+  if (s.sack) return { x: epAfter(m, s, s.yds) - epBefore(m, s), kind: "sack" };
+  if (s.target == null) return { x: evalAway(m, s), kind: "away" };
+  return { ...evalThrow(m, s, s.players[s.target], s.relT), kind: "throw" };
+}
+export function options(m, s, t) {
+  return s.recv.map(r => evalThrow(m, s, r, t)).sort((a, b) => b.x - a.x);
+}
+// Ergebnis würfeln (nur Anzeige, zählt nicht für die Rangliste)
+export function roll(m, s, v, rnd = Math.random) {
+  const u = rnd(), e0 = epBefore(m, s);
+  if (u < v.pc) {
+    const y = Math.min(s.yl, v.ay + Math.round(v.yac[Math.floor(rnd() * v.yac.length)]));
+    return { kind: y >= s.yl ? "td" : "catch", y, epa: epAfter(m, s, y) - e0 };
+  }
+  return u < v.pc + v.pi ? { kind: "int", y: 0, epa: v.eInt } : { kind: "inc", y: 0, epa: v.eInc };
+}
