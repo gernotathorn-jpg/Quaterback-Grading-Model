@@ -133,6 +133,14 @@ export function stepCarry(s, dt) {
   chase(s, a, dt, () => left > 6 ? 5.5 : 8);
   return Math.abs(left) <= 0.15 || c.t > 9;
 }
+// Interception-Return: der Verteidiger läuft Richtung andere Endzone, die Offense jagt ihn (nur Anzeige)
+export function startReturn(s, t, d, spot, beaten) { freeze(s, t); s.ret = { d, beaten, v: 1.5, t: 0, on: true }; d.abs = { ...spot }; }
+export function stepReturn(s, dt) {
+  const r = s.ret; if (!r.on) return false; const a = r.d.abs; r.t += dt; if (r.t < .3) return true; r.v = Math.min(7.5, r.v + 6 * dt);
+  a.x = Math.max(1, a.x - r.v * dt); a.y = clamp(a.y + (a.y > WIDTH / 2 ? .9 : -.9) * dt, 1.2, WIDTH - 1.2); let near = 99;
+  for (const p of s.players) { if (p.role === "D" || p.role === "Q" || (p === r.beaten && r.t < 1.1)) continue; const D = hyp(p.abs, a), go = Math.min(Math.max(0, D - .6), (p.role === "L" ? 4.5 : 7.2) * dt); if (D > .01) { p.abs.x += (a.x - p.abs.x) / D * go; p.abs.y += (a.y - p.abs.y) / D * go; } near = Math.min(near, hyp(p.abs, a)); }
+  return r.on = near > .8 && r.t < 2.2 && a.x > 1.5;
+}
 // fwd/right: Stick in Feldrichtung, Betrag bis 1. Rückgabe true = Sack.
 export function step(s, t, dt, fwd, right) {
   const L = s.live, f = Math.min(s.snap + t * HZ, s.rel), real = lerpPath(s.qbp.path, f), late = t - s.relT;

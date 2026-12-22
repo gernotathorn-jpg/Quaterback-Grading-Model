@@ -1,6 +1,7 @@
 import * as E from "./engine.js";
 import * as MT from "./match.js";
 import { TEAM, GAMES, WX, venue, bundle } from "./venues.js";
+import { createMenu } from "./menu.js";
 
 let V3 = null;          // 3D-Ansicht, null = Draufsicht (ohne WebGL)
 
@@ -21,6 +22,8 @@ function save() {
   try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* ohne Speicher spielbar */ }
   try { window.claude?.hot?.snapshot(() => store); } catch { /* nur in Artifacts */ }
 }
+const SET = { tempo: 1, cam: 1, mask: 1, px: 2, hq: innerWidth < 700 ? 0 : 1 }, opt = () => ({ ...SET, ...store.set });
+let paused = false, MENU = null, events = [];
 let G = null, C = null, D = null, ci = 0, PRO = null, lastEval = null;      // laufendes Spiel, Ansage, Spielzug
 const game = () => store.mode !== "duel";
 const me = () => store.players.find(p => p.id === store.active && !p.remote) || store.players.find(p => !p.remote);
@@ -53,11 +56,12 @@ function load(s) {
   $("say").hidden = true;
   const ort = s.yl === 50 ? "50" : s.yl < 50 ? `${s.deff} ${s.yl}` : `${s.off} ${100 - s.yl}`;
   $("sit").hidden = false; $("sit").innerHTML = `<b>${s.down}. &amp; ${s.ytg >= s.yl ? "Goal" : s.ytg} an der ${ort}</b>${s.off} ${s.so} : ${s.sd} ${s.deff}, ${s.q}. Viertel ${esc(s.clock)}`;
+  V3?.board({ teams: [{ id: "KC", pts: s.off === "KC" ? s.so : s.sd }, { id: "NE", pts: s.off === "NE" ? s.so : s.sd }], clock: s.clock, q: `${s.q}. VIERTEL`, down: `${s.down}. & ${s.ytg}` });
   bar(); panel(); kick();
 }
 function bar() {
   const b = $("bar");
-  $("call").hidden = !["huddle", "menu", "sim", "end"].includes(phase);
+  $("call").hidden = !["huddle", "sim", "end"].includes(phase);
   if (phase === "pre") b.innerHTML = `<button class="go" id="snapB">Snap</button>`;
   else if (phase === "live" && S.keep) b.innerHTML = `<p class="hint">Keeper: lauf mit dem Joystick oder WASD</p>`;
   else if (phase === "live") b.innerHTML = S.recv.map((r, i) => `<button data-r="${i}" aria-label="Wurf auf ${esc(r.name)}">${i + 1}<span> ${esc(r.name)}</span></button>`).join("") + `<button data-r="w" aria-label="Wegwerfen">X<span> Wegwerfen</span></button>`;
@@ -65,11 +69,11 @@ function bar() {
   else if (phase === "run") b.innerHTML = `<button id="skip">Überspringen</button>`;
   else if (phase === "orig") b.innerHTML = `<button id="back">Zurück zur Auswertung</button>`;
   else b.innerHTML = "";
-  $("stage").dataset.phase = phase; $("stage").dataset.m = game() ? "game" : "duel";
+  document.body.dataset.phase = $("stage").dataset.phase = phase; $("stage").dataset.m = game() ? "game" : "duel";
 }
 function snap() {
   if (phase !== "pre") return;
-  speed = +$("tempo").value;
+  speed = opt().tempo;
   if (game() && speed < 1) G.slow = true;
   phase = S.run ? "run" : "live"; T = Math.max(T, -0.4); last = 0; gaze(); look.drag = null; bar(); panel(); kick();
 }
@@ -80,15 +84,28 @@ function release(k) {
     const r = S.recv[k]; if (!r) return;
     const v = E.evalThrow(M, S, r, T), o = game() ? MT.passResult(M, S, v) : E.roll(M, S, v);
     if (game()) Object.assign(o, { r: { ...o }, epa: o.kind === "catch" ? E.epAfter(M, S, o.y) - E.epBefore(M, S) : o.kind === "int" ? v.eInt : v.eInc, kind: o.kind === "catch" && o.y >= S.yl ? "td" : o.kind });
-    const say = { td: "Touchdown", catch: `Gefangen, ${o.y} ${Math.abs(o.y) === 1 ? "Yard" : "Yards"}`, int: "Interception", inc: "Unvollständig" }[o.kind];
-    shot = { kind: "throw", t: T, x: v.x, v, epa: o.epa, say, res: o.kind, y: o.y, r: o.r, opts: E.options(M, S, T) };   // Optionen im Moment des Wurfs festhalten
+    const cat = grab(v, o), how = { jump: "Hochgeholt", one: "Einhändig", dive: "Im Hechtsprung", toe: "Toe-Tap" }[cat.k], yd = `${o.y} ${Math.abs(o.y) === 1 ? "Yard" : "Yards"}`;
+    const say = { td: how ? `Touchdown, ${how.toLowerCase().replace("toe-tap", "Toe-Tap").replace("hechtsprung", "Hechtsprung")}!` : "Touchdown", catch: `${how || "Gefangen"}, ${yd}`.replace("-", "−"), int: "Interception", inc: { swat: "Weggeschlagen", drop: "Fallen gelassen" }[cat.k] || "Unvollständig" }[o.kind].replace("Toe−Tap", "Toe-Tap");
+    shot = { cat, kind: "throw", t: T, x: v.x, v, epa: o.epa, say, res: o.kind, y: o.y, r: o.r, opts: E.options(M, S, T) };   // Optionen im Moment des Wurfs festhalten
     phase = "air"; bar();
   }
+}
+// Art des Fangs aus der Lage am Fangpunkt: Verteidiger, Seitenlinie, Laufrichtung. Nur Anzeige, das Ergebnis steht fest.
+function grab(v, o) {
+  const t = v.t + v.tf, a = E.at(S, v.r, t - .2), c = v.to, mx = c.x - a.x, my = c.y - a.y, L = Math.hypot(mx, my) || 1, bx = c.x - v.from.x, by = c.y - v.from.y, away = (mx * bx + my * by) / L / (Math.hypot(bx, by) || 1);
+  const near = S.def.map(d => [Math.hypot(E.at(S, d, t).x - c.x, E.at(S, d, t).y - c.y), d]).sort((p, q) => p[0] - q[0])[0], same = Math.abs(o.y - v.ay) <= 1, r = Math.random();
+  if (o.kind === "int") return { k: "pick", h: 2.55, def: near[1] };
+  if (o.kind === "inc") return near[0] < 2.4 && v.con > .3 ? { k: "swat", h: 2.6, def: near[1] } : v.pc > .7 && !v.out ? { k: "drop", h: 1.35 } : { k: "miss", h: .75 };
+  if (Math.min(c.y, E.WIDTH - c.y) < 2.4 && same) return { k: "toe", h: 1.2 };
+  if (same && o.y < S.yl && v.pc < .66 && L > .5 && r < .6) return { k: "dive", h: .45 };
+  if (v.con > .45) return { k: r < .8 ? "jump" : "one", h: r < .8 ? 2.75 : 2.4 };
+  if (v.pc < .55 && r < .45) return { k: "one", h: 2.4 };
+  return away > .7 && v.ay > 12 && L > .8 ? { k: "over", h: 1.75 } : { k: "chest", h: 1.4 };
 }
 function landed() {              // Ball ist da: Fang mit Lauf danach, sonst Ende
   const v = shot.v;
   if (shot.res === "catch" || shot.res === "td") { E.startCarry(S, T, v.r, v.to, shot.res === "td" ? S.yl + 2 : shot.y); phase = "carry"; }
-  else finish(shot);
+  else { if (shot.res === "int") E.startReturn(S, T, shot.cat.def, v.to, v.r); finish(shot); }
 }
 function sacked(how) {
   if (how !== true) {
@@ -100,7 +117,7 @@ function sacked(how) {
   finish({ kind: "sack", t: T, x: k.x, epa: k.x, say: `Sack, ${k.y} Yards`.replace("-", "−"), r: { kind: "sack", y: k.y, dur: T } });
 }
 function finish(o) {
-  shot = o; phase = "over"; sackAt = performance.now(); bar();
+  shot = o; phase = "over"; sackAt = performance.now(); bar(); endPose(o);
   if (game()) return booked();
   shot.opts ||= E.options(M, S, Math.max(E.MIN_T, o.kind === "sack" ? o.t - 0.3 : o.t));
   const p = me(), first = !(S.id in p.r) && !p.seen.includes(S.id);
@@ -109,34 +126,66 @@ function finish(o) {
   else if (first) p.seen.push(S.id);
   save();
   $("say").textContent = o.say; $("say").hidden = false;
-  timer = setTimeout(() => { $("say").hidden = true; phase = "done"; S.carry = null; for (const q of S.players) q.abs = null; bar(); panel(); ranks(); kick(); }, 1100);
+  later(() => { $("say").hidden = true; phase = "done"; S.carry = S.ret = null; for (const q of S.players) q.abs = null; bar(); panel(); ranks(); kick(); }, shot.v ? 1700 : 1100);
+}
+
+// Wer liegt, wer tackelt, wer feiert nach dem Spielzug
+function endPose(o) {
+  const td = /Touchdown/.test(o.say || ""), who = o.kind === "run" ? S.players[S.target] : o.v && (o.res === "catch" || o.res === "td") ? o.v.r : o.kind === "scramble" ? S.qbp : null;
+  const c = who && pos(who); o.fin = { who, td, hit: [] };
+  if (td && c) { o.fin.party = Math.random() < .5 ? "spike" : "dance"; events.push({ k: "td", ...c }); }
+  else if (c) { const down = !["dive", "toe"].includes(o.cat?.k); if (!o.r?.oob && !(o.cat?.k === "toe")) o.fin.hit = S.def.map(d => [Math.hypot(pos(d).x - c.x, pos(d).y - c.y), d]).filter(q => q[0] < 2.6).sort((p, q) => p[0] - q[0]).slice(0, 2).map(q => q[1]); o.fin.down = down && !o.r?.oob; if (o.fin.down) events.push({ k: "turf", ...c }); if ((o.r?.y ?? o.y ?? 0) >= 15) events.push({ k: "big", ...c }); }
+  else if (o.kind === "sack") o.fin.hit = S.def.filter(d => d.rush).map(d => [Math.hypot(pos(d).x - pos(S.qbp).x, pos(d).y - pos(S.qbp).y), d]).sort((p, q) => p[0] - q[0]).slice(0, 2).map(q => q[1]);
+}
+// Aktionen je Figur für die 3D-Ansicht
+function actions() {
+  const A = new Map(), v = shot?.v, t = v ? T - v.t - v.tf : 0, over = phase === "over" ? (performance.now() - sackAt) / 1000 : -1, fin = over >= 0 ? shot.fin : null;
+  if (v && t > -.8) {
+    const c = shot.cat;
+    if (shot.res === "int") { const run = t > .42; A.set(c.def.i, S.ret && !S.ret.on ? { k: "down", t: (performance.now() - (S.ret.end ||= performance.now())) / 1000 } : run ? { k: "tuck", t } : { k: "pick", t }); A.set(v.r.i, { k: "reach", t }); }
+    else if (shot.res === "inc") { A.set(v.r.i, { k: c.k === "swat" ? "reach" : c.k, t }); if (c.def) A.set(c.def.i, { k: "swat", t }); }
+    else A.set(v.r.i, t > .5 && !["dive", "toe"].includes(c.k) ? { k: "tuck", t } : { k: c.k, t });
+  }
+  if (S.run && phase === "run" && T > .6) A.set(S.target, { k: "tuck", t: T });
+  if (fin) {
+    if (fin.td && !["dive", "toe"].includes(shot.cat?.k) || fin.td && t > 1.1) { if (fin.who.role !== "Q") A.set(fin.who.i, { k: fin.party, t: over }); }
+    else if (fin.down && fin.who.role !== "Q") A.set(fin.who.i, { k: "down", t: over });
+    if (fin.td) for (const p of S.players) if (p.role !== "D" && p !== fin.who && p.role !== "Q") A.set(p.i, { k: "cheer", t: over + p.num * .13 });
+    const at = fin.who ? pos(fin.who) : pos(S.qbp); for (const d of fin.hit) A.set(d.i, { k: fin.who ? "hit" : "wrap", t: over, at });
+  }
+  return A;
 }
 
 // ---------- Ganzes Spiel ----------
-function enter() {                 // Modus oder Spieler gewechselt
-  clearTimeout(timer); selects(); if (S) E.stopLive(S); S = null; shot = null; $("serie").hidden = game(); ranks();
+function enter() {                 // Spiel oder Duell-Serie betreten
+  clearTimeout(timer); if (S) E.stopLive(S); S = null; shot = null; paused = false; ranks();
   if (!game()) { G = null; setGame(); return nextSnap(); }
-  G = me().match || null; if (G) G.home ||= "NE", G.away ||= "KC"; setGame(G ? G.gid : store.gid, G ? G.wx : store.wx);
-  if (G && !G.done) next(); else menu();
+  G = me().match || null; if (!G || G.done) return title();
+  G.home ||= "NE"; G.away ||= "KC"; setGame(G.gid, G.wx); next();
 }
+function title(s = "title") {       // Hauptmenü mit Kamerafahrt durchs Stadion
+  clearTimeout(timer); if (S) E.stopLive(S); paused = false; G = null; shot = null; page(null); store.mode = "game";
+  preview({ gid: store.gid, wx: store.wx }); MENU.open("title"); if (s !== "title") MENU.open(s);
+}
+function preview({ gid, wx, team }) {
+  setGame(gid, wx); scene(dec(LIB.find(q => !q.run && !q.keep && q.off === (team || V.home)))); phase = "title"; T = -1; $("say").hidden = true;
+  V3?.board({ teams: [{ id: V.away, pts: 0 }, { id: V.home, pts: 0 }], clock: "15:00", q: "GAME", down: "DAY" }); bar(); sitGame(); kick();
+}
+function page(p) { document.body.dataset.page = p || ""; if (p) { ranks(); scrollTo(0, 0); } else kick(); }
+function pause(on) {
+  if (on && (paused || MENU.screen || phase === "load" || phase === "title")) return;
+  paused = on; last = 0; keys.clear(); if (on) MENU.open("pause"); else { MENU.close(); if (wait) { const f = wait; wait = null; f(); } kick(); }
+}
+let wait = null;                    // Übergang, der während der Pause fällig wurde
+const later = (f, ms) => { timer = setTimeout(() => { if (paused) wait = f; else f(); }, ms); };
+function applySet() { const o = opt(); V3?.set({ px: o.px, hq: !!o.hq }); $("mask").style.opacity = o.mask; }
 function scene(s) {                // Spielzug aufs Feld stellen, ohne ihn zu starten
   if (S) E.stopLive(S);
-  S = s; shot = null; view = null; T = -s.snap / E.HZ; keys.clear(); gaze(); PRO = s.run || s.keep ? null : E.evalPro(M, s); s.canRun = true;
+  S = s; shot = null; view = null; events = []; s.ret = null; T = -s.snap / E.HZ; keys.clear(); gaze(); PRO = s.run || s.keep ? null : E.evalPro(M, s); s.canRun = true;
   E.startLive(s); V3?.load(s);
 }
 function card(html) { $("call").innerHTML = html; }
 function to(p) { phase = p; $("say").hidden = true; bar(); sitGame(); gamePanel(); kick(); }
-function menu() {
-  setGame(store.gid, store.wx); const len = $("qlen")?.value || "900";
-  scene(dec(LIB.find(q => !q.run && !q.keep && q.off === V.home)));
-  card(`<div class="pc"><div class="tabs" role="group" aria-label="Partie">${GAMES.map(q => `<button data-g="${q.id}" aria-pressed="${q === V}">${q.title}<small>${q.year}</small></button>`).join("")}</div>
-    <p>${V.when}, ${V.city}. Du spielst jeden Angriff deines Teams, den Gegner übernimmt die Simulation. Welchen Helm setzt du auf?</p>
-    <div class="btns pick">${[V.home, V.away].map(t => `<button class="go" data-t="${t}">${TEAM[t].name}<small>${V.qb[t]}</small></button>`).join("")}</div>
-    <div class="set"><label>Wetter <select id="wx"><option value="">${WX[V.wx]}, ${String(V.temp).replace("-", "−")} °C (echt)</option>${Object.entries(WX).filter(([k]) => k !== V.wx).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
-    <label>Viertel <select id="qlen"><option value="900">15 Minuten</option><option value="300">5 Minuten</option></select></label></div></div>`);
-  $("wx").value = store.wx && store.wx !== V.wx ? store.wx : ""; $("qlen").value = len;
-  to("menu");
-}
 function next() {
   clearTimeout(timer); MT.advance(G); store_();
   if (G.done) return theEnd();
@@ -188,9 +237,9 @@ function defense() {
   const over = () => G.done || G.off === G.me;
   $("tick").innerHTML = li(seen);
   const one = () => { MT.auto(G, M, LIB); put(); if (over()) { store_(); gamePanel(); const b = $("call").querySelector(".go"); b.dataset.a = "on"; b.textContent = G.done ? "Zum Endstand" : "Aufs Feld"; } };
-  const loop = () => { one(); if (!over()) timer = setTimeout(loop, 900); };
+  const loop = () => { one(); if (!over()) later(loop, 900); };
   defense.fwd = () => { clearTimeout(timer); while (!over()) one(); };
-  timer = setTimeout(loop, 900);
+  later(loop, 900);
 }
 const li = l => `<li class="${l.big ? "big" : ""}"><span>${l.q > 4 ? "OT" : "Q" + l.q} ${MT.mmss(l.c)}</span> ${esc(l.txt)}</li>`;
 function ranBall() {
@@ -214,7 +263,7 @@ function booked() {
   MT.use(G, S.id); MT.play(G, r); store_();
   const fresh = G.log.slice(G.log.indexOf(before) + 1).find(l => l.big), extra = fresh && /Fumble|Downs|Safety|Two-Point|Pick/.test(fresh.txt) ? fresh.txt : "";
   $("say").textContent = extra || shot.say; $("say").hidden = false; gamePanel();
-  timer = setTimeout(next, extra || /Touchdown/.test(shot.say) ? 2600 : 1700);
+  later(next, extra || /Touchdown/.test(shot.say) ? 3400 : shot.res === "int" ? 2900 : 2000);
 }
 function theEnd() {
   const p = me(), st = G.st, win = G.score[G.me] - G.score[G.opp], R = M.real[G.me], x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0;
@@ -228,7 +277,7 @@ function theEnd() {
   card(`<div class="pc"><h2>${win > 0 ? "Sieg" : win < 0 ? "Niederlage" : "Unentschieden"}, ${G.score[G.me]}:${G.score[G.opp]}</h2>
     <table><thead><tr><th></th><td>${esc(p.name)}</td><td>${esc(proName(G.me))}, echt</td></tr></thead>${row("Pässe", `${st.cmp}/${st.att}`, `${R.cmp}/${R.att}`)}${row("Yards", st.yds, R.yds)}${row("TD / INT", `${st.td} / ${st.int}`, `${R.td} / ${R.int}`)}${row("Sacks", st.sk, R.sk)}${row("Endstand", `${G.score[G.me]}:${G.score[G.opp]}`, `${M.real.score[G.me]}:${M.real.score[G.opp]}`)}</table>
     <p>${sgn(x)} EPA pro Attempt, ${sgn(x - pr)} zum Profi auf denselben Spielzügen.${G.slow ? " Mit Zeitlupe gespielt, daher ohne Eintrag in die Rangliste." : ""}</p>
-    <div class="btns"><button class="go" data-a="new">Neues Spiel</button></div></div>`);
+    <div class="btns"><button class="go" data-a="new">Neues Spiel</button><button data-a="home">Hauptmenü</button></div></div>`);
   to("end");
 }
 let shownSec = -1;
@@ -236,51 +285,43 @@ function sitGame() {
   if (!G) { $("sit").innerHTML = ""; $("sit").hidden = true; return; }
   $("sit").hidden = false; shownSec = -1;
   const tm = t => `<div style="background:${TEAM[t].chip}" class="tm${G.off === t && !G.done ? " has" : ""}"><b>${t}</b><strong>${G.score[t]}</strong><i>${"▪".repeat(G.to[t])}</i></div>`;
+  V3?.board({ teams: [V.away, V.home].map(id => ({ id, pts: G.score[id] })), clock: MT.mmss(G.clock), q: G.done ? "ENDE" : G.q > 4 ? "OT" : `${G.q}. VIERTEL`, down: G.done ? "" : `${G.down}. & ${G.ytg >= G.yl ? "GOAL" : G.ytg}` });
   $("sit").innerHTML = `${tm(V.away)}${tm(V.home)}<div class="ck"><b id="ck">${MT.mmss(G.clock)}</b><span>${G.done ? "Ende" : G.q > 4 ? "Overtime" : `${G.q}. Viertel`}</span></div>${G.done || G.off !== G.me ? "" : `<div class="ck"><b>${G.conv ? "2-Pt" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}`}</b><span>${MT.spotName(G, G.off, G.yl)}</span></div>`}`;
 }
 function tickClock() { const s = Math.floor(G.clock - Math.max(0, G.conv ? 0 : T)); if (s !== shownSec && $("ck")) { shownSec = s; $("ck").textContent = MT.mmss(s); } }
 // Kader mit Attributen, aufklappbar
 let squadOpen = false;
-function squad() {
+function squad(plain) {
   if (!M.roster) return "";
   const col = { QB: ["arm", "acc", "spd"], WR: ["spd", "hnd", "rte"], TE: ["spd", "hnd", "rte"], RB: ["spd", "run", "hnd"], OL: ["blk"], DL: ["rsh", "tkl", "spd"], LB: ["cov", "rsh", "tkl"], DB: ["cov", "tkl", "spd"] };
   const avg = (p, k) => k.reduce((a, q) => a + p.a[q], 0) / k.length, all = Object.entries(M.roster);
   const table = t => `<h3>${TEAM[t].name}</h3>` + Object.entries(col).map(([g, k]) => { const l = all.filter(([i, p]) => i.startsWith(t + "-") && p.g === g).sort((a, b) => avg(b[1], k) - avg(a[1], k)).slice(0, g === "OL" || g === "QB" ? 1 : 5);
     return `<table class="att"><thead><tr><th>${g === "OL" ? "Offensive Line" : g}</th>${k.map(q => `<td>${ATT[q]}</td>`).join("")}</tr></thead>${l.map(([, p]) => `<tr><th>${g === "OL" ? "Alle Starter" : esc(p.n)}</th>${k.map(q => `<td class="${p.a[q] >= 90 ? "top" : ""}">${p.a[q]}</td>`).join("")}</tr>`).join("")}</table>`; }).join("");
+  if (plain) return `<p class="note">SPD Tempo, ARM Wurfkraft, ACC Präzision, HND Hände, RTE Routen, RUN Laufspiel, BLK Block, RSH Pass Rush, COV Deckung, TKL Tackling. 80 ist neutral.</p><div class="two2"><div>${table(V.away)}</div><div>${table(V.home)}</div></div>`;
   return `<details id="squad" ${squadOpen ? "open" : ""}><summary>Kader und Attribute</summary><p class="note">SPD Tempo, ARM Wurfkraft, ACC Präzision, HND Hände, RTE Routen, RUN Laufspiel, BLK Block, RSH Pass Rush, COV Deckung, TKL Tackling. 80 ist neutral.</p>${table(V.home)}${table(V.away)}</details>`;
 }
 $("panel").addEventListener("toggle", e => { if (e.target.id === "squad") squadOpen = e.target.open; }, true);
 function gamePanel() {
   const el = $("panel");
-  if (!G) { el.innerHTML = `<h2>Ganzes Spiel</h2><p>Der Coach sagt dir im Huddle jeden Spielzug an, passend zu Down, Distanz, Spielstand und Uhr. Das Playbook sind die echten Spielzüge beider Teams aus dieser Partie.</p><p class="note">Leertaste: Break, Snap, weiter. 1 bis 6: Wurf. X: wegwerfen. WASD, Pfeile oder Joystick: laufen, auch über die Line of Scrimmage. Vor dem Snap schaust du dich damit um, oder du ziehst das Bild mit Maus oder Finger.</p>${squad()}`; return; }
+  if (!G) { el.innerHTML = ""; return; }
   const st = G.st, x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0, e = lastEval;
   el.innerHTML = `<div class="vs"><div><span>${esc(me().name)}, EPA/Attempt</span><b>${st.n ? sgn(x) : "–"}</b></div><div><span>${esc(proName(G.me))}, gleiche Plays</span><b>${st.n ? sgn(pr) : "–"}</b></div></div>
     <div class="k"><div><span>Pässe</span><b>${st.cmp}/${st.att}</b></div><div><span>Yards</span><b>${st.yds}</b></div><div><span>TD / INT</span><b>${st.td}/${st.int}</b></div><div><span>Läufe</span><b>${st.ru}, ${String(st.ry).replace("-", "−")} yd</b></div></div>
     ${e ? `<div><h3>${esc(e.say)}: ${sgn(e.x)} EPA</h3>${e.pro == null ? "" : `<p class="note">Profi auf demselben Play ${sgn(e.pro)}</p>`}${e.opts.map(o => `<div class="row ${o.me ? "me" : ""}"><span>${esc(o.n)}<small>${pct(o.pc)} Fang</small></span>${bars(o.x, 2)}<span>${sgn(o.x)}</span></div>`).join("")}</div>` : ""}
     <div><h3>Spielverlauf</h3><ol class="log">${G.log.slice(-9).reverse().map(li).join("")}</ol></div>
-    ${squad()}
-    ${G.done ? "" : `<div class="btns"><button id="quit">Spiel abbrechen</button></div>`}`;
+    ${squad()}`;
 }
 $("call").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   const a = b.dataset.a;
-  if (b.dataset.g) { store.gid = b.dataset.g; store.wx = ""; save(); return menu(); }
-  if (b.dataset.t) { G = MT.create(b.dataset.t, +$("qlen").value, Math.random, { ...V, wx: store.wx || V.wx }); lastEval = null; S = null; store_(); next(); }
-  else if (a === "break") { T = -S.snap / E.HZ; last = 0; to("pre"); }
+  if (a === "break") { T = -S.snap / E.HZ; last = 0; to("pre"); }
   else if (a === "aud") choose(ci + 1);
-  else if (a === "kick") { const k = G.log.at(-1); MT.kick(G, M, C.type); store_(); lastEval = null; const l = G.log[G.log.indexOf(k) + 1]; shot = { kind: "kick" }; to("over"); $("say").textContent = l ? l.txt : ""; $("say").hidden = false; timer = setTimeout(next, 1700); }
+  else if (a === "kick") { const k = G.log.at(-1); MT.kick(G, M, C.type); store_(); lastEval = null; const l = G.log[G.log.indexOf(k) + 1]; shot = { kind: "kick" }; to("over"); $("say").textContent = l ? l.txt : ""; $("say").hidden = false; later(next, 1700); }
   else if (a === "fwd") defense.fwd();
   else if (a === "on") next();
-  else if (a === "new") { G = null; menu(); }
+  else if (a === "new") { me().match = null; save(); title("new"); }
+  else if (a === "home") { me().match = null; save(); title(); }
 });
-$("call").addEventListener("change", e => { if (e.target.id === "wx") { store.wx = e.target.value; save(); setGame(store.gid, store.wx); scene(S); } });
-let quitAt = 0;
-$("panel").addEventListener("click", e => {
-  if (e.target.id !== "quit") return;
-  if (Date.now() - quitAt > 4000) { quitAt = Date.now(); e.target.textContent = "Wirklich abbrechen?"; return; }
-  clearTimeout(timer); G = null; me().match = null; save(); menu();
-});
-
 // ---------- Panel ----------
 const stats = p => {
   const ids = Object.keys(p.r).filter(id => id in pro);
@@ -332,12 +373,6 @@ function ranks() {
   q.sort((a, b) => b.epa - a.epa);
   $("season").innerHTML = q.map((r, i) => `<div class="row ${r.me ? "me" : ""}"><span>${i + 1}. ${esc(r.name)}<small>${esc(r.team)}${r.team ? ", " : ""}${r.n} Att.</small></span>${bars(r.epa, 0.4)}<span>${sgn(r.epa)}</span></div>`).join("");
 }
-function selects() {
-  $("who").innerHTML = store.players.filter(p => !p.remote).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
-  $("who").value = me().id;
-  $("serie").innerHTML = [1, 2, 3, 4, 5].map(n => `<option value="${n}">Serie ${n}</option>`).join("");
-  $("serie").value = store.serie; $("mode").value = game() ? "game" : "duel";
-}
 
 // ---------- Zeichnen ----------
 const cv = $("cv"), g = cv.getContext("2d");
@@ -347,7 +382,7 @@ function size() {
   cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); view = null; V3?.size(W, H); kick();
 }
 const raw = () => phase === "orig" || (S.run && (phase === "run" || phase === "over"));
-const idle = () => ["huddle", "menu", "sim", "end"].includes(phase) || shot?.kind === "kick";
+const idle = () => ["huddle", "title", "sim", "end"].includes(phase) || shot?.kind === "kick";
 function huddle(p) {               // Kreis um den QB, Defense wartet an der Line
   const y0 = S.ball[0].y, q = { x: S.los - 8, y: y0 };
   if (p.role === "Q") return q;
@@ -357,6 +392,11 @@ function huddle(p) {               // Kreis um den QB, Defense wartet an der Lin
 }
 function pos(p) {
   if (idle()) return huddle(p);
+  const c = shot?.cat, v = shot?.v;
+  if (c?.def === p && !p.abs && (phase === "air" || phase === "over")) {      // Verteidiger geht zum Ball
+    const a = E.at(S, p, T), k = Math.max(0, Math.min(1, 1 + (T - v.t - v.tf) / .55)), D = Math.hypot(a.x - v.to.x, a.y - v.to.y) || 1, m = k * k * (3 - 2 * k) * Math.max(0, 1 - .45 / D);
+    return { x: a.x + (v.to.x - a.x) * m, y: a.y + (v.to.y - a.y) * m };
+  }
   if (raw()) { const a = p.path; return a[Math.max(0, Math.min(a.length - 1, Math.round((S.snap + T * E.HZ))))]; }
   return E.at(S, p, phase === "done" ? shot.t : T);
 }
@@ -430,7 +470,7 @@ function throwLine(a, b, c, dash) {
 }
 const small = document.createElement("canvas");
 function pixelate() {
-  const d = cv.width / W, f = W < 600 ? 2 : 3, w = small.width = Math.ceil(W / f), h = small.height = Math.ceil(H / f);
+  const d = cv.width / W, f = opt().px, w = small.width = Math.ceil(W / f), h = small.height = Math.ceil(H / f);
   small.getContext("2d").drawImage(cv, 0, 0, w, h);
   g.imageSmoothingEnabled = false; g.drawImage(small, 0, 0, w, h, 0, 0, w * f, h * f); g.imageSmoothingEnabled = true;
 }
@@ -488,16 +528,23 @@ function draw3d() {
   else if (phase === "air" || (phase === "over" && v)) {
     const u = Math.min(1, (T - v.t) / v.tf);
     b = { x: v.from.x + (v.to.x - v.from.x) * u, y: v.from.y + (v.to.y - v.from.y) * u };
-    h = 2 * (1 - u) + 1.3 * u + 10.7 * v.tf * v.tf / 2 * u * (1 - u);
-    if (phase === "over" && shot.res === "inc") h = .15;
+    h = 2 * (1 - u) + shot.cat.h * u + 10.7 * v.tf * v.tf / 2 * u * (1 - u);
+    if (S.ret) { b = { ...S.ret.d.abs }; h = 1.2; }
   } else if (T < .5) {
     const u = Math.max(0, T / .5), q = at(S.qbp), y0 = S.ball[S.snap].y;
     b = { x: S.los + (q.x + .5 - S.los) * u, y: y0 + (q.y - y0) * u }; h = .2 + 1.1 * u;
   } else held = phase === "live" || shot?.kind === "sack" || shot?.kind === "scramble";
-  const tags = V3.render({ huddle: rest, phase, T, at, ball: b, h, held, look: look.x, turn: look.turn, tilt: look.tilt, all: phase === "pre", sinceEnd: performance.now() - sackAt,
+  const since = v ? T - v.t - v.tf : -9, over = phase === "over", got = v && (shot.res === "catch" || shot.res === "td" || shot.res === "int"), one = shot?.cat?.k === "one";
+  const spiked = over && shot.fin?.td && shot.fin.party === "spike" && shot.fin.who.role !== "Q" && performance.now() - sackAt > 430;
+  let hold = got && since > -.12 ? { p: shot.res === "int" ? shot.cat.def : v.r, k: Math.min(1, (since + .12) / .12), tuck: Math.max(0, Math.min(1, (since - .25) / .25)), one } : null, focus = null;
+  if (S.run && o && b && S.target != null && T > .3) { const c = at(S.players[S.target]); if (over || Math.hypot(c.x - b.x, c.y - b.y) < 1.6) hold = { p: S.players[S.target], k: 1, tuck: 1 }; }
+  if (over && shot.kind === "run" && !b) b = at(S.players[S.target]);
+  if (opt().cam && v && !rest && (phase === "air" ? T - v.t > v.tf * .4 : phase === "carry" || over)) { const c = phase === "air" ? v.to : at(shot.res === "int" ? shot.cat.def : v.r); if (Math.hypot(c.x - at(S.qbp).x, c.y - at(S.qbp).y) > 5) focus = { x: c.x, y: c.y, h: phase === "air" ? Math.max(1.5, shot.cat.h * .75) : 1.25 }; }
+  const ev = events; events = [];
+  const tags = V3.render({ menu: phase === "title", acts: rest ? null : actions(), hold: spiked ? null : hold, focus, events: ev, rate: slowmo(), loose: spiked ? "spike" : over && v && shot.res === "inc" ? shot.cat.k : null, huddle: rest, phase, T, at, ball: b, h, held, look: look.x, turn: look.turn, tilt: look.tilt, all: phase === "pre", sinceEnd: performance.now() - sackAt,
     sack: phase === "over" && shot.kind === "sack", target: v ? v.r : o && T > S.relT && S.target != null ? S.players[S.target] : null, thrown: v && phase !== "live" ? T - v.t : o ? T - S.relT : -1 });
   g.clearRect(0, 0, W, H);
-  const list = rest || S.live?.run || S.keep ? [] : S.run && phase === "pre" ? [S.players[S.target]] : o ? (S.target != null ? [S.players[S.target]] : []) : S.recv;
+  const list = rest || focus || S.live?.run || S.keep ? [] : S.run && phase === "pre" ? [S.players[S.target]] : o ? (S.target != null ? [S.players[S.target]] : []) : S.recv;
   list.forEach((r, i) => {
     const q = tags.get(r.i), txt = o || S.run ? r.name : String(i + 1), hot = o || S.run || v?.r === r;
     live[r.i] = q;
@@ -525,12 +572,15 @@ function move(dt) {
   return E.step(S, T, dt, y * Math.cos(a) - x * Math.sin(a), y * Math.sin(a) + x * Math.cos(a));   // Stick relativ zur Blickrichtung
 }
 function turnHead(a, b) { look.turn = Math.max(-2.95, Math.min(2.95, look.turn + a)); look.tilt = Math.max(-.6, Math.min(.65, look.tilt + b)); }
+// Zeitlupe rund um den Fang, nur zum Anschauen
+function slowmo() { const v = shot?.v; if (!v || !V3 || !opt().cam || !["air", "carry", "over"].includes(phase)) return 1; const t = T - v.t - v.tf; return t > -.3 && t < .42 ? .4 : 1; }
 let raf = 0;
 function kick() { if (!raf) raf = requestAnimationFrame(frame); }
 function frame(now) {
   raf = 0;
-  if (!S) return;
-  const run = ["live", "air", "carry", "run", "orig"].includes(phase) || (S.run && phase === "over") || (phase === "pre" && T < -0.4);
+  if (!S || document.body.dataset.page) return;
+  if (paused) { last = 0; frame.t = now; return; }
+  const run = ["live", "air", "carry", "run", "orig"].includes(phase) || (phase === "over" && (S.run || shot.v)) || (phase === "pre" && T < -0.4);
   let out = false;
   if (phase === "pre") {
     const d = frame.t ? Math.min(.05, (now - frame.t) / 1000) : 0, x = stick.x + keys.has("r") - keys.has("l"), y = stick.y + keys.has("u") - keys.has("d");
@@ -539,10 +589,11 @@ function frame(now) {
   frame.t = now;
   if (run) {
     const t0 = T;
-    T += last ? Math.min(.05, (now - last) / 1000) * (raw() || phase === "pre" ? 1 : speed) : 0; last = now;
+    T += last ? Math.min(.05, (now - last) / 1000) * (raw() || phase === "pre" ? 1 : speed * slowmo()) : 0; last = now;
     if (phase === "pre") T = Math.min(T, -0.4);
     if (phase === "live") out = move(T - t0);
     if (game() && phase !== "over") tickClock();
+    if (phase === "over" && S.ret) E.stepReturn(S, T - t0);
     if (phase === "carry" && E.stepCarry(S, T - t0)) finish(shot);
     if (phase === "run") { const c = pos(S.players[S.target]); if (c.x >= 110.4 || S.snap + T * E.HZ >= S.ball.length - 9) ranBall(); }
     if (out) sacked(out);
@@ -618,9 +669,11 @@ addEventListener("blur", () => keys.clear());
 let onScreen = true;
 new IntersectionObserver(l => { onScreen = l.at(-1).isIntersecting; if (onScreen) kick(); }).observe($("stage"));
 addEventListener("keydown", e => {
-  if (DIR[e.code] && (phase === "live" || phase === "pre") && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+  if (!MENU?.screen && DIR[e.code] && (phase === "live" || phase === "pre") && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && !e.metaKey && !e.ctrlKey && !e.altKey) {
     if (phase === "live" || onScreen && (e.code.startsWith("Key") || /Left|Right/.test(e.code))) { keys.add(DIR[e.code]); e.preventDefault(); return; }
   }
+  if (MENU?.screen || document.body.dataset.page) { if (e.key === "Escape") { if (document.body.dataset.page) page(null); else MENU.back(); } return; }
+  if (e.key === "Escape") { pause(true); e.preventDefault(); return; }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code === "Space" || e.key === "Enter") {
     if (e.target.tagName === "BUTTON" && !e.target.closest("#bar,#call") || e.target.tagName === "A") return;
@@ -629,25 +682,23 @@ addEventListener("keydown", e => {
   } else if (/^[1-9]$/.test(e.key)) release(+e.key - 1);
   else if (e.key.toLowerCase() === "x") release("w");
 });
-const busy = () => ["live", "air", "over", "carry", "run"].includes(phase);
-$("who").onchange = e => { store.active = e.target.value; save(); enter(); };
-$("mode").onchange = e => { store.mode = e.target.value; save(); e.target.blur(); enter(); };
-$("serie").onchange = e => { store.serie = +e.target.value; save(); nextSnap(); };
-for (const id of ["who", "serie", "mode"]) $(id).addEventListener("mousedown", e => { if (busy()) e.preventDefault(); });
-$("tempo").onchange = e => e.target.blur();
 const msg = t => { $("msg").textContent = t; };
-$("add").onsubmit = e => {
-  e.preventDefault(); const n = $("newName").value.trim(); if (!n) return msg("Bitte einen Namen eingeben.");
-  const id = "p" + Date.now().toString(36); store.players.push({ id, name: n, r: {}, seen: [] }); store.active = id;
-  $("newName").value = ""; save(); selects(); enter(); msg(`${n} ist dran.`);
-};
-let sure = 0;
-$("del").onclick = () => {
-  const p = me();
-  if (Date.now() - sure > 4000) { sure = Date.now(); return msg(`Noch einmal drücken, um ${p.name} mit allen Ergebnissen zu löschen.`); }
-  sure = 0; store.players = store.players.filter(q => q !== p);
-  if (!store.players.some(q => !q.remote)) store.players.unshift({ id: "p" + Date.now().toString(36), name: "Du", r: {}, seen: [] });
-  store.active = store.players.find(q => !q.remote).id; save(); selects(); enter(); msg(`${p.name} gelöscht.`);
+$("menuB").onclick = () => pause(true);
+for (const b of document.querySelectorAll("[data-page-back]")) b.onclick = () => page(null);
+document.addEventListener("visibilitychange", () => { if (document.hidden && ["live", "air", "carry"].includes(phase)) pause(true); });
+const API = {
+  me, players: () => store.players.filter(p => !p.remote), duel: () => !game(), last: () => ({ gid: store.gid, wx: store.wx }), settings: opt, page, preview, continueGame: () => { store.mode = "game"; enter(); }, resume: () => pause(false), home: () => title(),
+  running() { const m = me().match; if (!m || m.done) return ""; const v = venue(m.gid), h = m.home || "NE", a = m.away || "KC"; return `${TEAM[a].name} ${m.score[a]}, ${TEAM[h].name} ${m.score[h]}, ${m.q > 4 ? "Overtime" : m.q + ". Viertel"} ${MT.mmss(m.clock)}`; },
+  qb(gid, t) { const n = venue(gid).qb[t]; return Object.values(DATA[gid]?.roster || {}).find(p => p.n === n)?.a; },
+  squad: gid => { setGame(gid, V.id === gid ? store.wx : ""); return squad(true); },
+  series: () => [1, 2, 3, 4, 5].map(n => { const l = SN.filter(s => s.series === n), d = l.filter(s => s.id in me().r); return { n, all: l.length, done: d.length, d: sgn(mean(d.map(s => me().r[s.id] - pro[s.id].x))) }; }),
+  set(k, v) { store.set = { ...store.set, [k]: v }; save(); applySet(); if (!S) return; draw(); },
+  newGame(o) { store.mode = "game"; store.gid = o.gid; store.wx = o.wx || ""; setGame(o.gid, o.wx); G = MT.create(o.team, o.len, Math.random, { ...V, wx: o.wx || V.wx }); lastEval = null; if (S) E.stopLive(S); S = null; paused = false; store_(); next(); },
+  startDuel(n) { store.mode = "duel"; store.serie = n; save(); enter(); },
+  quit() { me().match = null; save(); title(); },
+  choose(id) { store.active = id; save(); ranks(); },
+  add(n) { const id = "p" + Date.now().toString(36); store.players.push({ id, name: n.slice(0, 20), r: {}, seen: [] }); store.active = id; save(); ranks(); },
+  remove() { store.players = store.players.filter(q => q !== me()); if (!store.players.some(q => !q.remote)) store.players.unshift({ id: "p" + Date.now().toString(36), name: "Du", r: {}, seen: [] }); store.active = store.players.find(q => !q.remote).id; save(); ranks(); },
 };
 const enc = o => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o))));
 $("exp").onclick = async () => {
@@ -681,7 +732,7 @@ async function start(hot) {
   try { V3 = (await import("./view3d.js")).create($("gl"), $("mask"), TEAM, paint); }
   catch (e) { console.warn("Keine 3D-Ansicht, Draufsicht aktiv", e); $("gl").hidden = $("mask").hidden = true; }
   await Promise.race([document.fonts?.load('18px "Jersey 15"'), new Promise(q => setTimeout(q, 2500))]).catch(() => 0);
-  selects(); new ResizeObserver(size).observe(cv); enter();
+  MENU = createMenu($("menu"), API); applySet(); new ResizeObserver(size).observe(cv); title();
 }
 const hot = window.claude?.hot;
 if (hot?.ready) hot.ready(start); else start(hot?.data);
