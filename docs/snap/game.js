@@ -1,4 +1,5 @@
 import * as E from "./engine.js";
+import * as MT from "./match.js";
 
 let V3 = null;          // 3D-Ansicht, null = Draufsicht (ohne WebGL)
 
@@ -23,10 +24,12 @@ function save() {
   try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* ohne Speicher spielbar */ }
   try { window.claude?.hot?.snapshot(() => store); } catch { /* nur in Artifacts */ }
 }
+let G = null, C = null, D = null, ci = 0, PRO = null, lastEval = null;      // laufendes Spiel, Ansage, Spielzug
+const game = () => store.mode !== "duel";
 const me = () => store.players.find(p => p.id === store.active && !p.remote) || store.players.find(p => !p.remote);
 
 // ---------- Zustand ----------
-let M, SN, pro = {}, S, phase = "load", T = 0, last = 0, speed = 1, shot = null, view = null, timer = 0, sackAt = 0;
+let M, SN, LIB, pro = {}, S, phase = "load", T = 0, last = 0, speed = 1, shot = null, view = null, timer = 0, sackAt = 0;
 const stick = { x: 0, y: 0 }, keys = new Set();
 
 const serieSnaps = n => SN.filter(s => s.series === n);
@@ -39,54 +42,214 @@ function nextSnap() {
 function load(s) {
   clearTimeout(timer);
   if (S) E.stopLive(S);
-  S = s; phase = "pre"; T = -s.snap / E.HZ; shot = null; view = null; E.startLive(s); keys.clear();
+  lastEval = null; S = s; phase = "pre"; T = -s.snap / E.HZ; shot = null; view = null; E.startLive(s); keys.clear();
   V3?.load(s);
   $("say").hidden = true;
   const ort = s.yl === 50 ? "50" : s.yl < 50 ? `${s.deff} ${s.yl}` : `${s.off} ${100 - s.yl}`;
-  $("sit").innerHTML = `<b>${s.down}. &amp; ${s.ytg >= s.yl ? "Goal" : s.ytg} an der ${ort}</b>${s.off} ${s.so} : ${s.sd} ${s.deff}, ${s.q}. Viertel ${esc(s.clock)}`;
+  $("sit").hidden = false; $("sit").innerHTML = `<b>${s.down}. &amp; ${s.ytg >= s.yl ? "Goal" : s.ytg} an der ${ort}</b>${s.off} ${s.so} : ${s.sd} ${s.deff}, ${s.q}. Viertel ${esc(s.clock)}`;
   bar(); panel(); kick();
 }
 function bar() {
   const b = $("bar");
+  $("call").hidden = !["huddle", "menu", "sim", "end"].includes(phase);
   if (phase === "pre") b.innerHTML = `<button class="go" id="snapB">Snap</button>`;
   else if (phase === "live") b.innerHTML = S.recv.map((r, i) => `<button data-r="${i}" aria-label="Wurf auf ${esc(r.name)}">${i + 1}<span> ${esc(r.name)}</span></button>`).join("") + `<button data-r="w" aria-label="Wegwerfen">X<span> Wegwerfen</span></button>`;
   else if (phase === "done") b.innerHTML = `<button id="orig">Original ansehen</button><button class="go" id="nextB">Nächster Snap</button>`;
+  else if (phase === "run") b.innerHTML = `<button id="skip">Überspringen</button>`;
   else if (phase === "orig") b.innerHTML = `<button id="back">Zurück zur Auswertung</button>`;
   else b.innerHTML = "";
-  $("stage").dataset.phase = phase;
+  $("stage").dataset.phase = phase; $("stage").dataset.m = game() ? "game" : "duel";
 }
 function snap() {
   if (phase !== "pre") return;
   speed = +$("tempo").value;
-  phase = "live"; T = Math.max(T, -0.4); last = 0; bar(); panel(); kick();
+  if (game() && speed < 1) G.slow = true;
+  phase = S.run ? "run" : "live"; T = Math.max(T, -0.4); last = 0; bar(); panel(); kick();
 }
 function release(k) {
-  if (phase !== "live" || T < E.MIN_T) return;
-  const pv = pro[S.id];
-  if (k === "w") finish({ kind: "away", t: T, x: E.evalAway(M, S), epa: E.evalAway(M, S), say: "Weggeworfen" });
+  if (phase !== "live" || T < E.MIN_T || S.live.run) return;
+  if (k === "w") finish({ kind: "away", t: T, x: E.evalAway(M, S), epa: E.evalAway(M, S), say: "Weggeworfen", r: { kind: "inc", y: 0, dur: T + 1 } });
   else {
     const r = S.recv[k]; if (!r) return;
-    const v = E.evalThrow(M, S, r, T), o = E.roll(M, S, v);
+    const v = E.evalThrow(M, S, r, T), o = game() ? MT.passResult(M, S, v) : E.roll(M, S, v);
+    if (game()) Object.assign(o, { r: { ...o }, epa: o.kind === "catch" ? E.epAfter(M, S, o.y) - E.epBefore(M, S) : o.kind === "int" ? v.eInt : v.eInc, kind: o.kind === "catch" && o.y >= S.yl ? "td" : o.kind });
     const say = { td: "Touchdown", catch: `Gefangen, ${o.y} ${Math.abs(o.y) === 1 ? "Yard" : "Yards"}`, int: "Interception", inc: "Unvollständig" }[o.kind];
-    shot = { kind: "throw", t: T, x: v.x, v, epa: o.epa, say, res: o.kind, pv };
+    shot = { kind: "throw", t: T, x: v.x, v, epa: o.epa, say, res: o.kind, y: o.y, r: o.r, opts: E.options(M, S, T) };   // Optionen im Moment des Wurfs festhalten
     phase = "air"; bar();
   }
 }
-function sacked() {
+function landed() {              // Ball ist da: Fang mit Lauf danach, sonst Ende
+  const v = shot.v;
+  if (shot.res === "catch" || shot.res === "td") { E.startCarry(S, T, v.r, v.to, shot.res === "td" ? S.yl + 2 : shot.y); phase = "carry"; }
+  else finish(shot);
+}
+function sacked(how) {
+  if (how !== true) {
+    const y = how === "td" ? S.yl : Math.min(S.yl, Math.floor(S.live.x - S.los)), x = E.epAfter(M, S, y) - E.epBefore(M, S);
+    return finish({ kind: "scramble", t: T, x, epa: x, say: how === "td" ? "Touchdown, selbst gelaufen!" : `Lauf, ${y} ${y === 1 ? "Yard" : "Yards"}`, r: { kind: "scramble", y, who: S.qbp.name, dur: T, oob: how === "oob" } });
+  }
   const k = E.evalSack(M, S, T);
-  finish({ kind: "sack", t: T, x: k.x, epa: k.x, say: `Sack, ${k.y} Yards`.replace("-", "−") });
+  finish({ kind: "sack", t: T, x: k.x, epa: k.x, say: `Sack, ${k.y} Yards`.replace("-", "−"), r: { kind: "sack", y: k.y, dur: T } });
 }
 function finish(o) {
   shot = o; phase = "over"; sackAt = performance.now(); bar();
-  shot.opts = E.options(M, S, Math.max(E.MIN_T, o.kind === "sack" ? o.t - 0.3 : o.t));
+  if (game()) return booked();
+  shot.opts ||= E.options(M, S, Math.max(E.MIN_T, o.kind === "sack" ? o.t - 0.3 : o.t));
   const p = me(), first = !(S.id in p.r) && !p.seen.includes(S.id);
   shot.counts = first && speed === 1;
   if (shot.counts) p.r[S.id] = Math.round(o.x * 1000) / 1000;
   else if (first) p.seen.push(S.id);
   save();
   $("say").textContent = o.say; $("say").hidden = false;
-  timer = setTimeout(() => { $("say").hidden = true; phase = "done"; bar(); panel(); ranks(); kick(); }, 1100);
+  timer = setTimeout(() => { $("say").hidden = true; phase = "done"; S.carry = null; for (const q of S.players) q.abs = null; bar(); panel(); ranks(); kick(); }, 1100);
 }
+
+// ---------- Ganzes Spiel ----------
+function enter() {                 // Modus oder Spieler gewechselt
+  clearTimeout(timer); selects(); S = null; shot = null; $("serie").hidden = game(); ranks();
+  if (!game()) { G = null; return nextSnap(); }
+  G = me().match || null;
+  if (G && !G.done) next(); else menu();
+}
+function scene(s) {                // Spielzug aufs Feld stellen, ohne ihn zu starten
+  if (S) E.stopLive(S);
+  S = s; shot = null; view = null; T = -s.snap / E.HZ; keys.clear(); PRO = s.run ? null : E.evalPro(M, s); s.canRun = true;
+  E.startLive(s); V3?.load(s);
+}
+function card(html) { $("call").innerHTML = html; }
+function to(p) { phase = p; $("say").hidden = true; bar(); sitGame(); gamePanel(); kick(); }
+function menu() {
+  if (!S) scene(E.decode(LIB.find(q => q.series === 1)));
+  card(`<div class="pc"><h2>Chiefs @ Patriots</h2><p>Donnerstag, 7. September 2017, Foxborough. Du spielst jeden Angriff deines Teams, den Gegner übernimmt die Simulation. Welchen Helm setzt du auf?</p>
+    <div class="btns"><button class="go" data-t="NE">Patriots, Tom Brady</button><button class="go" data-t="KC">Chiefs, Alex Smith</button></div>
+    <label for="qlen">Viertel</label> <select id="qlen"><option value="900">15 Minuten, wie in echt</option><option value="300">5 Minuten, kurzes Spiel</option></select></div>`);
+  to("menu");
+}
+function next() {
+  clearTimeout(timer); MT.advance(G); store_();
+  if (G.done) return theEnd();
+  if (G.off !== G.me) return defense();
+  C = MT.call(G, M, LIB); ci = 0;
+  if (C.type === "play") return choose(0);
+  if (!S) scene(E.decode(LIB.find(q => q.off === G.me && !q.run), MT.situation(G)));
+  card(`<div class="pc">${coachHead()}<p class="say">„${esc(MT.speech(G, M, C, null))}“</p><div class="btns"><button class="go" data-a="kick">${{ fg: "Field Goal", punt: "Punt", kneel: "Abknien" }[C.type]}</button></div></div>`);
+  to("huddle");
+}
+const store_ = () => { me().match = G; save(); };
+const coachHead = () => `<div class="hd"><b>Coach ${MT.NAME[G.me]}</b><span>${G.conv ? "Two-Point Conversion" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}, ${MT.spotName(G.off, G.yl)}`}</span></div>`;
+function choose(i) {
+  ci = i; const c = C.list[i], q = LIB.find(p => p.id === c.id);
+  scene(E.decode(q, MT.situation(G), c.mirror)); D = MT.describe(S);
+  card(`<div class="pc">${coachHead()}<p class="say">„${esc(MT.speech(G, M, C, D))}“</p>
+    <div class="play"><canvas id="dia" width="132" height="84"></canvas><div><h3>${esc(D.name)}</h3><p>${esc(D.form)}${S.run ? ", Handoff" : ""}</p>
+    <ul>${D.routes.map((q, k) => `<li class="${q.r.i === S.target ? "hot" : ""}">${k + 1} ${esc(q.r.name)} <span>${q.name}</span></li>`).join("")}</ul></div></div>
+    <div class="btns"><button class="go" data-a="break">Break!</button>${i + 1 < C.list.length ? `<button data-a="aud">Audible</button>` : ""}</div></div>`);
+  to("huddle"); diagram();
+}
+const DIG = { 1: "010110010010111", 2: "110001010100111", 3: "110001010001110", 4: "101101111001001", 5: "111100110001110", 6: "011100111101111" };
+function diagram() {
+  const c = $("dia").getContext("2d"), y0 = S.ball[0].y, px = p => 66 - (p.y - y0) * 2.3, py = p => 64 - (p.x - S.los) * 2.3, dot = (x, y, w, f) => { c.fillStyle = f; c.fillRect(Math.round(x - w / 2), Math.round(y - w / 2), w, w); };
+  c.fillStyle = "#1f6b35"; c.fillRect(0, 0, 132, 84); c.fillStyle = "#2a7c40"; for (let y = -2; y < 84; y += 23) c.fillRect(0, y, 132, 11);
+  c.fillStyle = "#6ea2ff"; c.fillRect(0, 64, 132, 1); if (S.ytg < S.yl) { c.fillStyle = "#ffd21f"; c.fillRect(0, Math.round(64 - S.ytg * 2.3), 132, 1); }
+  const list = S.recv.map((r, i) => [r, i]).sort((a, b) => (a[0].i === S.target) - (b[0].i === S.target));
+  for (const p of S.players) if (p.role === "L" || p.role === "Q") dot(px(p.path[S.snap]), py(p.path[S.snap]), 4, "#dfe8e1");
+  for (const [r, i] of list) {
+    const hot = r.i === S.target, f = hot ? "#ffd21f" : "#ffffff", e = Math.min(r.path.length - 1, S.run ? (hot ? S.ball.length - 10 : S.snap) : Math.max(S.arr, S.snap + 22));
+    let l = r.path[S.snap];
+    for (let k = S.snap; k <= e; k++) { const q = r.path[k], n = Math.ceil(Math.hypot(q.x - l.x, q.y - l.y) * 2.3) || 1; for (let j = 1; j <= n; j++) dot(px(l) + (px(q) - px(l)) * j / n, py(l) + (py(q) - py(l)) * j / n, hot ? 2 : 1, f); l = q; }
+    if (e > S.snap) dot(px(l), py(l), hot ? 5 : 3, f);
+    const a = r.path[S.snap], x = Math.round(px(a)) - 3, y = Math.round(py(a)) + 3; c.fillStyle = "#0a0d12"; c.fillRect(x, y, 7, 9); c.fillStyle = f;
+    [...(DIG[i + 1] || "")].forEach((b, k) => { if (+b) c.fillRect(x + 2 + k % 3, y + 2 + Math.floor(k / 3), 1, 1); });
+  }
+}
+// Gegnerischer Drive: läuft als Ticker durch
+function defense() {
+  let seen = G.log.at(-1);
+  if (!S) scene(E.decode(LIB.find(q => q.off === G.me && !q.run)));
+  card(`<div class="pc"><div class="hd"><b>${MT.NAME[G.opp]} im Angriff</b><span>Du bist an der Seitenlinie</span></div><ol id="tick"></ol><div class="btns"><button class="go" data-a="fwd">Vorspulen</button></div></div>`);
+  to("sim");
+  const put = () => { const i = G.log.indexOf(seen), l = G.log.slice(i + 1); seen = G.log.at(-1); $("tick").insertAdjacentHTML("beforeend", l.map(li).join("")); $("tick").scrollTop = 1e6; sitGame(); };
+  const over = () => G.done || G.off === G.me;
+  $("tick").innerHTML = li(seen);
+  const one = () => { MT.auto(G, M, LIB); put(); if (over()) { store_(); gamePanel(); const b = $("call").querySelector(".go"); b.dataset.a = "on"; b.textContent = G.done ? "Zum Endstand" : "Aufs Feld"; } };
+  const loop = () => { one(); if (!over()) timer = setTimeout(loop, 900); };
+  defense.fwd = () => { clearTimeout(timer); while (!over()) one(); };
+  timer = setTimeout(loop, 900);
+}
+const li = l => `<li class="${l.big ? "big" : ""}"><span>${l.q > 4 ? "OT" : "Q" + l.q} ${MT.mmss(l.c)}</span> ${esc(l.txt)}</li>`;
+function ranBall() {
+  if (phase !== "run") return;
+  const y = Math.min(S.yl, S.yds), who = S.players[S.target].name;
+  finish({ kind: "run", t: T, say: y >= S.yl ? `Touchdown ${who}!` : `${who}, ${String(y).replace("-", "−")} ${Math.abs(y) === 1 ? "Yard" : "Yards"}`, r: { kind: "run", y, who, dur: Math.max(4, (S.ball.length - 10 - S.snap) / E.HZ), oob: S.oob } });
+}
+// Spielzug verbuchen: Statistik, Vergleich mit dem Profi, Uhr und Down
+function booked() {
+  const r = shot.r, st = G.st, conv = G.conv, before = G.log.at(-1);
+  if (shot.kind !== "run") {
+    shot.opts ||= shot.kind === "scramble" ? [] : E.options(M, S, Math.max(E.MIN_T, shot.kind === "sack" ? shot.t - .3 : shot.t));
+    lastEval = { x: shot.x, pro: PRO.x, opts: shot.opts.map(o => ({ n: o.r.name, x: o.x, pc: o.pc, me: shot.v?.r === o.r })), say: shot.say, kind: shot.kind };
+    if (!conv && shot.kind !== "scramble") { st.n++; st.x += shot.x; st.pro += PRO.x; }
+    if (!conv) {
+      if (shot.kind === "throw" || shot.kind === "away") st.att++;
+      if (r.kind === "catch") { st.cmp++; st.yds += Math.min(r.y, G.yl); if (r.y >= G.yl) st.td++; }
+      if (r.kind === "int") st.int++; if (r.kind === "sack") st.sk++; if (r.kind === "scramble") { st.ru++; st.ry += r.y; }
+    }
+  } else lastEval = null;
+  MT.use(G, S.id); MT.play(G, r); store_();
+  const fresh = G.log.slice(G.log.indexOf(before) + 1).find(l => l.big), extra = fresh && /Fumble|Downs|Safety|Two-Point|Pick/.test(fresh.txt) ? fresh.txt : "";
+  $("say").textContent = extra || shot.say; $("say").hidden = false; gamePanel();
+  timer = setTimeout(next, extra || /Touchdown/.test(shot.say) ? 2600 : 1700);
+}
+function theEnd() {
+  const p = me(), st = G.st, win = G.score[G.me] - G.score[G.opp], R = M.real[G.me], x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0;
+  if (!G.saved) {
+    G.saved = true;
+    if (!G.slow && G.qlen >= 300 && st.n) (p.g ||= []).push({ team: G.me, pf: G.score[G.me], pa: G.score[G.opp], n: st.n, x: +x.toFixed(3), pro: +pr.toFixed(3), cmp: st.cmp, att: st.att, yds: st.yds, td: st.td, int: st.int });
+    store_(); ranks();
+  }
+  if (!S) scene(E.decode(LIB.find(q => q.off === G.me && !q.run)));
+  const row = (n, a, b) => `<tr><th>${n}</th><td>${a}</td><td>${b}</td></tr>`;
+  card(`<div class="pc"><h2>${win > 0 ? "Sieg" : win < 0 ? "Niederlage" : "Unentschieden"}, ${G.score[G.me]}:${G.score[G.opp]}</h2>
+    <table><thead><tr><th></th><td>${esc(p.name)}</td><td>${esc(R.qb.replace(".", ". "))}, echt</td></tr></thead>${row("Pässe", `${st.cmp}/${st.att}`, `${R.cmp}/${R.att}`)}${row("Yards", st.yds, R.yds)}${row("TD / INT", `${st.td} / ${st.int}`, `${R.td} / ${R.int}`)}${row("Sacks", st.sk, R.sk)}${row("Endstand", `${G.score[G.me]}:${G.score[G.opp]}`, `${M.real.score[G.me]}:${M.real.score[G.opp]}`)}</table>
+    <p>${sgn(x)} EPA pro Attempt, ${sgn(x - pr)} zum Profi auf denselben Spielzügen.${G.slow ? " Mit Zeitlupe gespielt, daher ohne Eintrag in die Rangliste." : ""}</p>
+    <div class="btns"><button class="go" data-a="new">Neues Spiel</button></div></div>`);
+  to("end");
+}
+let shownSec = -1;
+function sitGame() {
+  if (!G) { $("sit").innerHTML = ""; $("sit").hidden = true; return; }
+  $("sit").hidden = false; shownSec = -1;
+  const tm = t => `<div class="tm ${t}${G.off === t && !G.done ? " has" : ""}"><b>${t}</b><strong>${G.score[t]}</strong><i>${"▪".repeat(G.to[t])}</i></div>`;
+  $("sit").innerHTML = `${tm("KC")}${tm("NE")}<div class="ck"><b id="ck">${MT.mmss(G.clock)}</b><span>${G.done ? "Ende" : G.q > 4 ? "Overtime" : `${G.q}. Viertel`}</span></div>${G.done || G.off !== G.me ? "" : `<div class="ck"><b>${G.conv ? "2-Pt" : `${G.down}. &amp; ${G.ytg >= G.yl ? "Goal" : G.ytg}`}</b><span>${MT.spotName(G.off, G.yl)}</span></div>`}`;
+}
+function tickClock() { const s = Math.floor(G.clock - Math.max(0, G.conv ? 0 : T)); if (s !== shownSec && $("ck")) { shownSec = s; $("ck").textContent = MT.mmss(s); } }
+function gamePanel() {
+  const el = $("panel");
+  if (!G) { el.innerHTML = `<h2>Ganzes Spiel</h2><p>Der Coach sagt dir im Huddle jeden Spielzug an, passend zu Down, Distanz, Spielstand und Uhr. Das Playbook sind die echten Spielzüge beider Teams aus dieser Partie.</p><p class="note">Leertaste: Break, Snap, weiter. 1 bis 6: Wurf. X: wegwerfen. WASD, Pfeile oder Joystick: laufen, auch über die Line of Scrimmage. Maus an den Rand oder Wischen: umsehen.</p>`; return; }
+  const st = G.st, x = st.n ? st.x / st.n : 0, pr = st.n ? st.pro / st.n : 0, e = lastEval;
+  el.innerHTML = `<div class="vs"><div><span>${esc(me().name)}, EPA/Attempt</span><b>${st.n ? sgn(x) : "–"}</b></div><div><span>${esc(M.real[G.me].qb.replace(".", ". "))}, gleiche Plays</span><b>${st.n ? sgn(pr) : "–"}</b></div></div>
+    <div class="k"><div><span>Pässe</span><b>${st.cmp}/${st.att}</b></div><div><span>Yards</span><b>${st.yds}</b></div><div><span>TD / INT</span><b>${st.td}/${st.int}</b></div><div><span>Läufe</span><b>${st.ru}, ${String(st.ry).replace("-", "−")} yd</b></div></div>
+    ${e ? `<div><h3>${esc(e.say)}: ${sgn(e.x)} EPA</h3><p class="note">Profi auf demselben Play ${sgn(e.pro)}</p>${e.opts.map(o => `<div class="row ${o.me ? "me" : ""}"><span>${esc(o.n)}<small>${pct(o.pc)} Fang</small></span>${bars(o.x, 2)}<span>${sgn(o.x)}</span></div>`).join("")}</div>` : ""}
+    <div><h3>Spielverlauf</h3><ol class="log">${G.log.slice(-9).reverse().map(li).join("")}</ol></div>
+    ${G.done ? "" : `<div class="btns"><button id="quit">Spiel abbrechen</button></div>`}`;
+}
+$("call").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const a = b.dataset.a;
+  if (b.dataset.t) { G = MT.create(b.dataset.t, +$("qlen").value); lastEval = null; S = null; store_(); next(); }
+  else if (a === "break") { T = -S.snap / E.HZ; last = 0; to("pre"); }
+  else if (a === "aud") choose(ci + 1);
+  else if (a === "kick") { const k = G.log.at(-1); MT.kick(G, M, C.type); store_(); lastEval = null; const l = G.log[G.log.indexOf(k) + 1]; shot = { kind: "kick" }; to("over"); $("say").textContent = l ? l.txt : ""; $("say").hidden = false; timer = setTimeout(next, 1700); }
+  else if (a === "fwd") defense.fwd();
+  else if (a === "on") next();
+  else if (a === "new") { G = null; menu(); }
+});
+let quitAt = 0;
+$("panel").addEventListener("click", e => {
+  if (e.target.id !== "quit") return;
+  if (Date.now() - quitAt > 4000) { quitAt = Date.now(); e.target.textContent = "Wirklich abbrechen?"; return; }
+  clearTimeout(timer); G = null; me().match = null; save(); menu();
+});
 
 // ---------- Panel ----------
 const stats = p => {
@@ -99,6 +262,7 @@ function bars(v, max) {
   return `<div class="track"><i style="width:${w}%;left:${v < 0 ? 50 - w : 50}%"></i></div>`;
 }
 function panel() {
+  if (game()) return gamePanel();
   const p = me(), list = serieSnaps(store.serie), n = list.filter(s => s.id in p.r).length, el = $("panel");
   if (phase !== "done") {
     const st = stats(p), again = S.id in p.r || p.seen.includes(S.id);
@@ -122,6 +286,8 @@ function panel() {
 
 // ---------- Rangliste ----------
 function ranks() {
+  const gs = store.players.flatMap(p => (p.g || []).map(q => ({ ...q, name: p.name, me: p === me() }))).sort((a, b) => (b.pf - b.pa) - (a.pf - a.pa) || b.x - a.x).slice(0, 12);
+  $("games").innerHTML = gs.length ? gs.map((q, i) => `<div class="row ${q.me ? "me" : ""}"><span>${i + 1}. ${esc(q.name)}<small>${MT.NAME[q.team]}, ${q.cmp}/${q.att}, ${q.yds} yd, ${q.td} TD, ${q.int} INT</small></span>${bars(q.x - q.pro, 1)}<span>${q.pf}:${q.pa}<small>${sgn(q.x - q.pro)}</small></span></div>`).join("") : `<p>Spiel eine Partie zu Ende, dann steht sie hier.</p>`;
   const rows = store.players.map(p => ({ p, st: stats(p) })).filter(o => o.st.n).map(o => ({ name: o.p.name, me: o.p === me(), n: o.st.n, x: o.st.x, d: o.st.x - o.st.pro }));
   rows.push({ name: "Profi (Brady, Smith)", n: SN.length, x: mean(SN.map(s => pro[s.id].x)), d: 0 });
   rows.sort((a, b) => b.d - a.d);
@@ -140,7 +306,7 @@ function selects() {
   $("who").innerHTML = store.players.filter(p => !p.remote).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
   $("who").value = me().id;
   $("serie").innerHTML = [1, 2, 3, 4, 5].map(n => `<option value="${n}">Serie ${n}</option>`).join("");
-  $("serie").value = store.serie;
+  $("serie").value = store.serie; $("mode").value = game() ? "game" : "duel";
 }
 
 // ---------- Zeichnen ----------
@@ -150,13 +316,23 @@ function size() {
   const d = Math.min(devicePixelRatio || 1, 2); W = cv.clientWidth; H = cv.clientHeight;
   cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); view = null; V3?.size(W, H); kick();
 }
+const raw = () => phase === "orig" || (S.run && (phase === "run" || phase === "over"));
+const idle = () => ["huddle", "menu", "sim", "end"].includes(phase) || shot?.kind === "kick";
+function huddle(p) {               // Kreis um den QB, Defense wartet an der Line
+  const y0 = S.ball[0].y, q = { x: S.los - 8, y: y0 };
+  if (p.role === "Q") return q;
+  if (p.role === "D") { const a = p.path[0]; return { x: Math.max(a.x, S.los + 1.5), y: a.y }; }
+  const m = S.players.filter(o => o.role === "R" || o.role === "L"), k = m.indexOf(p), a = (k / (m.length - 1) - .5) * 3.3, R = 2.7 + (k % 2) * .9;
+  return { x: q.x + Math.cos(a) * R, y: q.y - Math.sin(a) * R };
+}
 function pos(p) {
-  if (phase === "orig") { const a = p.path; return a[Math.max(0, Math.min(a.length - 1, Math.round((S.snap + T * E.HZ))))]; }
+  if (idle()) return huddle(p);
+  if (raw()) { const a = p.path; return a[Math.max(0, Math.min(a.length - 1, Math.round((S.snap + T * E.HZ))))]; }
   return E.at(S, p, phase === "done" ? shot.t : T);
 }
 function camera(P, snapTo) {
   let hi = S.los + 24, lo = S.los - 11;
-  for (const o of P) if (o.p.role === "R" || (phase === "orig" && o.p.role === "Q")) hi = Math.max(hi, o.x + 5), lo = Math.min(lo, o.x - 3);
+  for (const o of P) if (o.p.role === "R" || (raw() && o.p.role === "Q")) hi = Math.max(hi, o.x + 5), lo = Math.min(lo, o.x - 3);
   if (shot?.v) hi = Math.max(hi, shot.v.to.x + 4);
   if (phase === "done" && pro[S.id].to) hi = Math.max(hi, pro[S.id].to.x + 3);
   lo = Math.min(lo, P[0].x - 4); hi = Math.min(hi, 121); lo = Math.max(lo, -1);
@@ -170,7 +346,7 @@ function paint(g, k, X, Y, off, deff) {
   for (let x = 10; x < 110; x += 5) { g.fillStyle = (x / 5) % 2 ? "#2a7c40" : "#257239"; g.fillRect(l, Y(x + 5), r - l, 5 * k + 1); }
   for (const [x, t] of [[110, deff], [0, off]]) {
     g.fillStyle = TEAM[t].trim; g.fillRect(l, Y(x + 10), r - l, 10 * k);
-    g.save(); g.fillStyle = "#ffffffd0"; g.font = `700 ${6 * k}px Saira Condensed, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle";
+    g.save(); g.fillStyle = "#ffffffd0"; g.font = `${7 * k}px "Jersey 15", monospace`; g.textAlign = "center"; g.textBaseline = "middle";
     g.translate(X(E.WIDTH / 2), Y(x + 5)); g.fillText(TEAM[t].name, 0, 0); g.restore();
   }
   g.strokeStyle = "#ffffffb0"; g.lineWidth = Math.max(1, .15 * k); g.strokeRect(l, Y(120), r - l, 120 * k);
@@ -180,7 +356,7 @@ function paint(g, k, X, Y, off, deff) {
   g.beginPath();
   for (let x = 11; x < 110; x++) for (const y of [.6, 23.6, 29.7, 52.7]) { g.moveTo(X(y) - .35 * k, Y(x)); g.lineTo(X(y) + .35 * k, Y(x)); }
   g.stroke();
-  g.fillStyle = "#ffffffb8"; g.font = `700 ${2.6 * k}px Saira Condensed, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = "#ffffffb8"; g.font = `${3.4 * k}px "Jersey 15", monospace`; g.textAlign = "center"; g.textBaseline = "middle";
   for (let x = 20; x <= 100; x += 10) for (const y of [8, E.WIDTH - 8]) {
     g.save(); g.translate(X(y), Y(x)); g.rotate(y < 20 ? -Math.PI / 2 : Math.PI / 2); g.fillText(50 - Math.abs(x - 60), 0, 0); g.restore();
   }
@@ -204,12 +380,13 @@ function man(o) {
   g.fillStyle = c.shirt; g.fillRect(-.09 * k, -.7 * k, .18 * k, 1.1 * k);     // Helmstreifen
   g.restore();
 }
-function tag(o, txt, hot) {
-  const x = X(o.y), y = Y(o.x) - Math.max(view.k, 7.5) * 1.5 - 9;
-  g.font = "700 17px Saira Condensed, sans-serif"; const w = Math.max(22, g.measureText(txt).width + 12);
-  g.fillStyle = hot ? "#ffd21f" : "#fff"; g.beginPath(); g.roundRect(x - w / 2, y - 11, w, 22, 11); g.fill();
-  g.fillStyle = "#11211a"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(txt, x, y + 1);
+function chip(x, y, txt, hot, px) {
+  g.font = `${px + 5}px "Jersey 15", monospace`; const w = Math.max(px + 8, Math.ceil(g.measureText(txt).width) + 12), h = px + 8; x = Math.round(x - w / 2); y = Math.round(y - h / 2);
+  g.fillStyle = "#0a0d12"; g.fillRect(x - 3, y, w + 6, h); g.fillRect(x, y - 3, w, h + 6);
+  g.fillStyle = hot ? "#ffd21f" : "#fff"; g.fillRect(x, y, w, h);
+  g.fillStyle = "#11211a"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(txt, x + w / 2, y + h / 2 + 1);
 }
+function tag(o, txt, hot) { chip(X(o.y), Y(o.x) - Math.max(view.k, 7.5) * 1.5 - 9, txt, hot, 15); }
 function ball(x, y, h = 0) {
   const k = Math.max(view.k, 8), px = X(y), py = Y(x);
   g.fillStyle = "#0006"; g.beginPath(); g.ellipse(px, py, .4 * k, .3 * k, 0, 0, 7); g.fill();
@@ -220,6 +397,12 @@ function ball(x, y, h = 0) {
 function throwLine(a, b, c, dash) {
   g.strokeStyle = c; g.lineWidth = 3; g.setLineDash(dash); g.beginPath(); g.moveTo(X(a.y), Y(a.x));
   g.quadraticCurveTo((X(a.y) + X(b.y)) / 2, (Y(a.x) + Y(b.x)) / 2 - 14, X(b.y), Y(b.x)); g.stroke(); g.setLineDash([]);
+}
+const small = document.createElement("canvas");
+function pixelate() {
+  const d = cv.width / W, f = W < 600 ? 2 : 3, w = small.width = Math.ceil(W / f), h = small.height = Math.ceil(H / f);
+  small.getContext("2d").drawImage(cv, 0, 0, w, h);
+  g.imageSmoothingEnabled = false; g.drawImage(small, 0, 0, w, h, 0, 0, w * f, h * f); g.imageSmoothingEnabled = true;
 }
 let live = [];
 function draw() {
@@ -235,13 +418,14 @@ function draw() {
   });
   camera(live, phase === "done" || phase === "pre"); field();
   for (const o of live) man(o);
+  pixelate();
   const qb = live[0];
   if (phase === "done") {
     const P = pro[S.id];
     if (P.kind === "throw") throwLine(P.from, P.to, "#ffffffc0", [7, 6]);
     if (shot.v) { throwLine(shot.v.from, shot.v.to, "#ffd21f", []); ball(shot.v.to.x, shot.v.to.y); }
     for (const o of shot.opts) tag(live[o.r.i], sgn(o.x, 1), shot.v && o.r === shot.v.r);
-  } else if (phase === "orig") {
+  } else if (raw()) {
     const b = S.ball[Math.max(0, Math.min(S.ball.length - 1, Math.round(S.snap + T * E.HZ)))]; ball(b.x, b.y);
     if (S.target != null) tag(live[S.target], S.players[S.target].name, true);
   } else {
@@ -259,7 +443,7 @@ function draw() {
 // Blick aus dem Helm: WebGL zeichnet die Szene, dieses Canvas die Schilder darüber
 const look = { x: 0, drag: null };
 function draw3d() {
-  const at = p => pos(p), v = shot?.v, o = phase === "orig";
+  const at = p => pos(p), v = shot?.v, o = raw(), rest = idle();
   let b = null, h = 0, held = false;
   if (o) {
     const f = Math.max(0, Math.min(S.ball.length - 1, S.snap + T * E.HZ)), i = Math.floor(f), n = S.ball[Math.min(i + 1, S.ball.length - 1)], a = S.ball[i];
@@ -267,7 +451,9 @@ function draw3d() {
     const u = (f - S.rel) / Math.max(1, S.arr - S.rel), tf = (S.arr - S.rel) / E.HZ;
     held = f > S.snap + 5 && f < S.rel && !S.sack || (S.sack && f > S.snap + 5);
     h = u > 0 && u < 1 && !S.sack ? 2 * (1 - u) + 1.3 * u + 10.7 * tf * tf / 2 * u * (1 - u) : u >= 1 ? 1.2 : 1.1;
-  } else if (phase === "air" || (phase === "over" && v)) {
+  } else if (rest) held = false;
+  else if (S.carry) { const c = at(S.carry.p); b = { x: c.x + .3, y: c.y - .3 }; h = 1.15; }
+  else if (phase === "air" || (phase === "over" && v)) {
     const u = Math.min(1, (T - v.t) / v.tf);
     b = { x: v.from.x + (v.to.x - v.from.x) * u, y: v.from.y + (v.to.y - v.from.y) * u };
     h = 2 * (1 - u) + 1.3 * u + 10.7 * v.tf * v.tf / 2 * u * (1 - u);
@@ -275,26 +461,21 @@ function draw3d() {
   } else if (T < .5) {
     const u = Math.max(0, T / .5), q = at(S.qbp), y0 = S.ball[S.snap].y;
     b = { x: S.los + (q.x + .5 - S.los) * u, y: y0 + (q.y - y0) * u }; h = .2 + 1.1 * u;
-  } else held = phase === "live" || shot?.kind === "sack";
-  const tags = V3.render({ phase, T, at, ball: b, h, held, look: look.x, sinceEnd: performance.now() - sackAt,
+  } else held = phase === "live" || shot?.kind === "sack" || shot?.kind === "scramble";
+  const tags = V3.render({ huddle: rest, phase, T, at, ball: b, h, held, look: look.x, sinceEnd: performance.now() - sackAt,
     sack: phase === "over" && shot.kind === "sack", target: v ? v.r : o && T > S.relT && S.target != null ? S.players[S.target] : null, thrown: v && phase !== "live" ? T - v.t : o ? T - S.relT : -1 });
   g.clearRect(0, 0, W, H);
-  const list = o ? (S.target != null ? [S.players[S.target]] : []) : S.recv;
+  const list = rest || S.live?.run ? [] : S.run && phase === "pre" ? [S.players[S.target]] : o ? (S.target != null ? [S.players[S.target]] : []) : S.recv;
   list.forEach((r, i) => {
-    const q = tags.get(r.i), txt = o ? r.name : String(i + 1), hot = o || v?.r === r;
+    const q = tags.get(r.i), txt = o || S.run ? r.name : String(i + 1), hot = o || S.run || v?.r === r;
     live[r.i] = q;
     if (q.side) edge(q.side, q.sy, txt, hot); else label(q.sx, q.sy, txt, hot);
   });
 }
-function label(x, y, txt, hot) {
-  g.font = "700 19px Saira Condensed, sans-serif"; const w = Math.max(26, g.measureText(txt).width + 14);
-  g.fillStyle = "#0008"; g.beginPath(); g.roundRect(x - w / 2 - 2, y - 14, w + 4, 30, 14); g.fill();
-  g.fillStyle = hot ? "#ffd21f" : "#fff"; g.beginPath(); g.roundRect(x - w / 2, y - 13, w, 26, 13); g.fill();
-  g.fillStyle = "#11211a"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(txt, x, y + 1);
-}
+const label = (x, y, txt, hot) => chip(x, y, txt, hot, 18);
 function edge(side, y, txt, hot) {      // Receiver außerhalb des Blickfelds
-  const x = side < 0 ? 26 : W - 26; label(x + side * -6, y, txt, hot);
-  g.fillStyle = hot ? "#ffd21f" : "#fff"; g.beginPath(); g.moveTo(x + side * 20, y); g.lineTo(x + side * 11, y - 7); g.lineTo(x + side * 11, y + 7); g.fill();
+  g.font = '23px "Jersey 15", monospace'; const m = Math.max(26, g.measureText(txt).width / 2 + 18), x = side < 0 ? m : W - m; label(x + side * -6, y, txt, hot);
+  g.fillStyle = hot ? "#ffd21f" : "#fff"; g.beginPath(); const c = side < 0 ? 0 : W; g.moveTo(c - side * 3, y); g.lineTo(c - side * 11, y - 7); g.lineTo(c - side * 11, y + 7); g.fill();
 }
 function move(dt) {
   let x = stick.x, y = stick.y;
@@ -306,15 +487,19 @@ let raf = 0;
 function kick() { if (!raf) raf = requestAnimationFrame(frame); }
 function frame(now) {
   raf = 0;
-  const run = phase === "live" || phase === "air" || phase === "orig" || (phase === "pre" && T < -0.4);
+  if (!S) return;
+  const run = ["live", "air", "carry", "run", "orig"].includes(phase) || (S.run && phase === "over") || (phase === "pre" && T < -0.4);
   let out = false;
   if (run) {
     const t0 = T;
-    T += last ? Math.min(.05, (now - last) / 1000) * (phase === "orig" || phase === "pre" ? 1 : speed) : 0; last = now;
+    T += last ? Math.min(.05, (now - last) / 1000) * (raw() || phase === "pre" ? 1 : speed) : 0; last = now;
     if (phase === "pre") T = Math.min(T, -0.4);
     if (phase === "live") out = move(T - t0);
-    if (out) sacked();
-    else if (phase === "air" && T >= shot.t + shot.v.tf) finish(shot);
+    if (game() && phase !== "over") tickClock();
+    if (phase === "carry" && E.stepCarry(S, T - t0)) finish(shot);
+    if (phase === "run") { const c = pos(S.players[S.target]); if (c.x >= 110.4 || S.snap + T * E.HZ >= S.ball.length - 9) ranBall(); }
+    if (out) sacked(out);
+    else if (phase === "air" && T >= shot.t + shot.v.tf) landed();
     else if (phase === "orig" && S.snap + T * E.HZ >= S.ball.length + 4) { back(); return; }
   } else last = 0;
   draw();
@@ -326,7 +511,7 @@ function back() { phase = "done"; view = null; bar(); kick(); }
 // ---------- Eingaben ----------
 $("bar").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
-  if (b.id === "snapB") snap(); else if (b.id === "nextB") nextSnap(); else if (b.id === "orig") original(); else if (b.id === "back") back();
+  if (b.id === "snapB") snap(); else if (b.id === "nextB") nextSnap(); else if (b.id === "orig") original(); else if (b.id === "back") back(); else if (b.id === "skip") ranBall();
 });
 // pointerdown statt click: beim Wurf zählt jede Zehntelsekunde
 $("bar").addEventListener("pointerdown", e => { const b = e.target.closest("[data-r]"); if (b) { e.preventDefault(); release(b.dataset.r === "w" ? "w" : +b.dataset.r); } });
@@ -388,22 +573,23 @@ addEventListener("keydown", e => {
   }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code === "Space" || e.key === "Enter") {
-    if (e.target.tagName === "BUTTON" && !e.target.closest("#bar") || e.target.tagName === "A") return;
-    if (phase === "pre") snap(); else if (phase === "done") nextSnap(); else if (phase === "orig") back(); else if (phase === "load") return;
+    if (e.target.tagName === "BUTTON" && !e.target.closest("#bar,#call") || e.target.tagName === "A") return;
+    if (idle()) $("call").querySelector(".go")?.click(); else if (phase === "run") ranBall(); else if (phase === "pre") snap(); else if (phase === "done") nextSnap(); else if (phase === "orig") back(); else if (phase === "load") return;
     e.preventDefault();
   } else if (/^[1-9]$/.test(e.key)) release(+e.key - 1);
   else if (e.key.toLowerCase() === "x") release("w");
 });
-const busy = () => ["live", "air", "over"].includes(phase);
-$("who").onchange = e => { store.active = e.target.value; save(); S = null; nextSnap(); ranks(); };
+const busy = () => ["live", "air", "over", "carry", "run"].includes(phase);
+$("who").onchange = e => { store.active = e.target.value; save(); enter(); };
+$("mode").onchange = e => { store.mode = e.target.value; save(); e.target.blur(); enter(); };
 $("serie").onchange = e => { store.serie = +e.target.value; save(); nextSnap(); };
-for (const id of ["who", "serie"]) $(id).addEventListener("mousedown", e => { if (busy()) e.preventDefault(); });
+for (const id of ["who", "serie", "mode"]) $(id).addEventListener("mousedown", e => { if (busy()) e.preventDefault(); });
 $("tempo").onchange = e => e.target.blur();
 const msg = t => { $("msg").textContent = t; };
 $("add").onsubmit = e => {
   e.preventDefault(); const n = $("newName").value.trim(); if (!n) return msg("Bitte einen Namen eingeben.");
   const id = "p" + Date.now().toString(36); store.players.push({ id, name: n, r: {}, seen: [] }); store.active = id;
-  $("newName").value = ""; save(); selects(); S = null; nextSnap(); ranks(); msg(`${n} ist dran.`);
+  $("newName").value = ""; save(); selects(); enter(); msg(`${n} ist dran.`);
 };
 let sure = 0;
 $("del").onclick = () => {
@@ -411,12 +597,12 @@ $("del").onclick = () => {
   if (Date.now() - sure > 4000) { sure = Date.now(); return msg(`Noch einmal drücken, um ${p.name} mit allen Ergebnissen zu löschen.`); }
   sure = 0; store.players = store.players.filter(q => q !== p);
   if (!store.players.some(q => !q.remote)) store.players.unshift({ id: "p" + Date.now().toString(36), name: "Du", r: {}, seen: [] });
-  store.active = store.players.find(q => !q.remote).id; save(); selects(); S = null; nextSnap(); ranks(); msg(`${p.name} gelöscht.`);
+  store.active = store.players.find(q => !q.remote).id; save(); selects(); enter(); msg(`${p.name} gelöscht.`);
 };
 const enc = o => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o))));
 $("exp").onclick = async () => {
-  const p = me(); if (!Object.keys(p.r).length) return msg("Noch keine gewerteten Snaps.");
-  $("code").value = "QB1." + enc({ n: p.name, r: p.r });
+  const p = me(); if (!Object.keys(p.r).length && !p.g?.length) return msg("Noch keine gewerteten Spiele oder Snaps.");
+  $("code").value = "QB1." + enc({ n: p.name, r: p.r, g: (p.g || []).slice(-6) });
   try { await navigator.clipboard.writeText($("code").value); msg("Code kopiert. Freunde fügen ihn hier ein und sehen dich in ihrer Rangliste."); }
   catch { $("code").select(); msg("Code ist markiert, bitte von Hand kopieren."); }
 };
@@ -424,10 +610,11 @@ $("imp").onclick = () => {
   try {
     const t = $("code").value.trim(); if (!t.startsWith("QB1.")) throw 0;
     const o = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.slice(4)), c => c.charCodeAt(0)))), r = {};
-    for (const [k, v] of Object.entries(o.r)) if (k in pro && Number.isFinite(v) && Math.abs(v) < 10) r[k] = v;
-    const name = String(o.n).slice(0, 20); if (!Object.keys(r).length || !name) throw 0;
+    for (const [k, v] of Object.entries(o.r || {})) if (k in pro && Number.isFinite(v) && Math.abs(v) < 10) r[k] = v;
+    const gs = (Array.isArray(o.g) ? o.g : []).slice(0, 6).filter(q => q && q.team in TEAM).map(q => { const c = { team: q.team }; for (const k of ["pf", "pa", "n", "x", "pro", "cmp", "att", "yds", "td", "int"]) { c[k] = +q[k]; if (!Number.isFinite(c[k]) || Math.abs(c[k]) > 2000) throw 0; } return c; });
+    const name = String(o.n).slice(0, 20); if ((!Object.keys(r).length && !gs.length) || !name) throw 0;
     store.players = store.players.filter(p => !(p.remote && p.name === name));
-    store.players.push({ id: "r" + Date.now().toString(36), name, r, seen: [], remote: true });
+    store.players.push({ id: "r" + Date.now().toString(36), name, r, g: gs, seen: [], remote: true });
     save(); ranks(); $("code").value = ""; msg(`${name} steht jetzt in der Rangliste.`);
   } catch { msg("Das ist kein gültiger Ergebnis-Code."); }
 };
@@ -438,13 +625,13 @@ async function start(hot) {
   try {
     const get = async f => { const r = await fetch(f); if (!r.ok) throw Error(f); return r.json(); };
     const [m, raw] = await Promise.all([get("model.json"), get("snaps.json")]);
-    M = m; SN = raw.map(E.decode);
+    M = m; LIB = raw; SN = raw.filter(q => !q.run).map(q => E.decode(q));
     for (const s of SN) pro[s.id] = { ...E.evalPro(M, s), off: s.off };
   } catch { $("say").textContent = "Daten konnten nicht geladen werden. Bitte neu laden."; return; }
-  try { V3 = (await import("./view3d.js")).create($("gl"), TEAM, paint); }
-  catch (e) { console.warn("Keine 3D-Ansicht, Draufsicht aktiv", e); $("gl").hidden = true; }
-  selects(); new ResizeObserver(size).observe(cv); nextSnap(); ranks();
-  document.fonts?.ready.then(kick);
+  try { V3 = (await import("./view3d.js")).create($("gl"), $("mask"), TEAM, paint); }
+  catch (e) { console.warn("Keine 3D-Ansicht, Draufsicht aktiv", e); $("gl").hidden = $("mask").hidden = true; }
+  await Promise.race([document.fonts?.load('18px "Jersey 15"'), new Promise(q => setTimeout(q, 2500))]).catch(() => 0);
+  selects(); new ResizeObserver(size).observe(cv); enter();
 }
 const hot = window.claude?.hot;
 if (hot?.ready) hot.ready(start); else start(hot?.data);

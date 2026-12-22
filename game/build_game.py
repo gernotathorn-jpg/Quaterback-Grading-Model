@@ -115,20 +115,59 @@ def season_table(df):
     return [dict(name=r["name"], team=r.team, n=int(r.n), epa=round(r.epa, 4)) for _, r in g.iterrows()]
 
 
+def tendencies(df):
+    """Passquote der Liga nach Lage, Down und Distanz; dazu Field-Goal- und Conversion-Quoten."""
+    d = df[df.play_type.isin(["pass", "run"]) & df.down.notna() & (df.qb_kneel != 1) & (df.qb_spike != 1)]
+    late = (d.qtr == 4) & (d.game_seconds_remaining < 360)
+    state = np.select([(late & (d.score_differential < 0)) | ((d.qtr == 2) & (d.half_seconds_remaining < 120)),
+                       late & (d.score_differential > 0)], [1, 2], 0)
+    dist = np.digitize(d.ydstogo, [3, 7, 11])
+    g = d.assign(s=state, b=dist, p=(d.qb_dropback == 1).astype(float)).groupby(["s", "down", "b"]).p.mean()
+    rate = [[[round(float(g.get((s, k, b), .6)), 3) for b in range(4)] for k in (1, 2, 3, 4)] for s in range(3)]
+    f = df[df.field_goal_attempt == 1]
+    fg = LogisticRegression(max_iter=1000).fit(f[["kick_distance"]].to_numpy(float), f.field_goal_result.eq("made"))
+    t = d[d.down.isin([3, 4])]
+    conv = t.assign(y=t.ydstogo.clip(upper=20)).groupby("y").first_down.mean()
+    return dict(passRate=rate, fg=[round(float(fg.intercept_[0]), 3), round(float(fg.coef_[0][0]), 4)],
+                conv=[round(float(conv.get(y, 0)), 3) for y in range(1, 21)])
+
+
+def real_lines(df17):
+    g, out = df17[df17.game_id == GAME_ID], {}
+    for t in ("NE", "KC"):
+        d = g[(g.posteam == t) & (g.pass_attempt == 1) & (g.two_point_attempt != 1)]
+        a = d[d.sack != 1]
+        out[t] = dict(qb=d.passer_player_name.mode()[0], att=len(a), cmp=int(a.complete_pass.sum()), yds=int(a.passing_yards.sum()),
+                      td=int(a.pass_touchdown.sum()), int=int(a.interception.sum()), sk=int(d.sack.sum()), epa=round(float(d.epa.mean()), 3))
+    f = g.iloc[-1]
+    out["score"] = {f.home_team: int(f.home_score), f.away_team: int(f.away_score)}
+    return out
+
+
 def snaps(df17):
     t = pd.read_csv(get(f"{BDB}tracking_gameId_{GAME}.csv"))
     pos = pd.read_csv(get(BDB + "players.csv")).set_index("nflId").PositionAbbr
-    g = df17[(df17.game_id == GAME_ID) & (df17.qb_dropback == 1) & ~df17.play_id.isin(EXCLUDE)]
+    meta = pd.read_csv(get(BDB + "plays.csv"))
+    meta = meta[meta.gameId == GAME].set_index("playId")
+    base = (df17.game_id == GAME_ID) & ~df17.play_id.isin(EXCLUDE)
+    run = (df17.play_type == "run") & (df17.qb_dropback != 1) & (df17.qb_kneel != 1) & (df17.penalty != 1) \
+        & df17.down.notna() & df17.play_id.isin(t.playId)
+    g = df17[base & ((df17.qb_dropback == 1) | run)]
     out = []
     for _, r in g.iterrows():
         x = t[t.playId == r.play_id]
         ev = x[x.event.notna()].groupby("event")["frame.id"].min()
-        snap = int(ev["ball_snap"])
-        sack = r.sack == 1
+        if "ball_snap" not in ev and "snap_direct" not in ev:
+            print("ohne Snap-Event:", int(r.play_id))
+            continue
+        snap = int(ev.get("ball_snap", ev.get("snap_direct")))
+        sack, isrun = r.sack == 1, r.qb_dropback != 1
         rel = ev.reindex(["qb_sack", "first_contact"] if sack else ["pass_forward", "pass_shovel"])
-        rel = int(rel.dropna().iloc[0])
+        rel = snap + 10 if isrun else int(rel.dropna().iloc[0])
+        if isrun and "handoff" in ev:
+            rel = int(ev["handoff"])
         arr = ev.reindex(["pass_arrived", "pass_outcome_caught", "pass_outcome_incomplete"]).dropna()
-        arr = rel if sack else int(arr.min())
+        arr = rel if sack or isrun else int(arr.min())
         start, n = max(1, snap - 10), int(x["frame.id"].max())
         side = "home" if r.posteam == r.home_team else "away"
         ball = x[x.team == "ball"]
@@ -155,8 +194,16 @@ def snaps(df17):
             role = ("Q" if p == "QB" else "R" if p in ("WR", "TE", "RB", "FB") else "L") if off else "D"
             players.append([role, int(d.jerseyNumber.iloc[0]), last, p, path(d)])
         players.sort(key=lambda p: "QRLD".index(p[0]))
-        assert [p[0] for p in players].count("Q") == 1, r.play_id
-        if isinstance(r.receiver_player_name, str):
+        if [p[0] for p in players].count("Q") != 1 or players[0][2] not in ("Brady", "Smith"):
+            continue
+        if isrun:
+            sur = r.rusher_player_name.split(".", 1)[1]
+            target = [i for i, p in enumerate(players) if p[0] in "RQ" and p[2] == sur]
+            if len(target) != 1 or target[0] == 0:
+                print("Lauf ohne klaren Träger:", int(r.play_id), r.rusher_player_name)
+                continue
+            target = target[0]
+        elif isinstance(r.receiver_player_name, str):
             sur = r.receiver_player_name.split(".", 1)[1]
             target = [i for i, p in enumerate(players) if p[0] == "R" and p[2] == sur]
             if r.receiver_player_name == "R.Travis":  # spaeter umbenannt: Ross Travis
@@ -165,10 +212,15 @@ def snaps(df17):
             target = target[0]
         res = ("Sack" if sack else "Touchdown" if r.pass_touchdown == 1
                else "Fang" if r.complete_pass == 1 else "Unvollständig")
+        if isrun:
+            res = "Lauf"
+        form = meta.offenseFormation.get(int(r.play_id))
         out.append(dict(
-            id=int(r.play_id), off=r.posteam, deff=r.defteam, q=int(r.qtr), clock=r.time,
+            id=int(r.play_id), run=bool(isrun), form=form if isinstance(form, str) else "",
+            gap=[r.run_location if isinstance(r.run_location, str) else "middle", r.run_gap if isinstance(r.run_gap, str) else ""] if isrun else None,
+            oob=bool("out_of_bounds" in ev), off=r.posteam, deff=r.defteam, q=int(r.qtr), clock=r.time,
             down=int(r.down), ytg=int(r.ydstogo), yl=int(r.yardline_100),
-            so=int(r.posteam_score), sd=int(r.defteam_score), qb=r.passer_player_name,
+            so=int(r.posteam_score), sd=int(r.defteam_score), qb="T.Brady" if r.posteam == "NE" else "A.Smith",
             snap=snap - start, rel=rel - start, arr=arr - start, target=target, sack=bool(sack),
             res=res, yds=int(r.yards_gained), ay=None if pd.isna(r.air_yards) else int(r.air_yards),
             epa=round(float(r.epa), 3), ball=path(ball), players=players))
@@ -176,11 +228,11 @@ def snaps(df17):
     rng = np.random.default_rng(7)
     k = 0
     for team in ("NE", "KC"):
-        idx = [i for i, s in enumerate(out) if s["off"] == team]
+        idx = [i for i, s in enumerate(out) if s["off"] == team and not s["run"]]
         for i in rng.permutation(idx):
             out[i]["series"] = k % SERIES + 1
             k += 1
-    return sorted(out, key=lambda s: (s["series"], s["id"]))
+    return sorted(out, key=lambda s: (s.setdefault("series", 0), s["id"]))
 
 
 if __name__ == "__main__":
@@ -191,7 +243,8 @@ if __name__ == "__main__":
     (OUT / "snaps.json").write_text(
         "[\n" + ",\n".join(json.dumps(x, **dump) for x in s) + "\n]\n", encoding="utf-8")
     model = dict(ytg=YTG, yl=YL, ep=ep_grid(pd.concat([p17] + [pbp(y) for y in MODEL_YEARS])),
-                 **pass_model(), season=season_table(p17))
+                 **pass_model(), season=season_table(p17), real=real_lines(p17),
+                 **tendencies(pd.concat([p17] + [pbp(y) for y in MODEL_YEARS])))
     (OUT / "model.json").write_text(json.dumps(model, **dump) + "\n", encoding="utf-8")
-    print(len(s), "Snaps;", model["comp"], model["int"], model["rates"])
+    print(sum(not x["run"] for x in s), "Paesse,", sum(x["run"] for x in s), "Laeufe;", model["comp"], model["int"], model["rates"])
     print(model["season"][:4], len(model["season"]))

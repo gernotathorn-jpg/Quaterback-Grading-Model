@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import * as E from "../docs/snap/engine.js";
 const load = f => JSON.parse(readFileSync(new URL("../docs/snap/" + f, import.meta.url)));
-const m = load("model.json"), S = load("snaps.json").map(E.decode);
+const m = load("model.json"), S = load("snaps.json").filter(s => !s.run).map(E.decode);
 const avg = a => a.reduce((x, y) => x + y, 0) / a.length, f = v => v.toFixed(3);
 const pro = S.map(s => E.evalPro(m, s)), T = pro.map((p, i) => ({ p, s: S[i] })).filter(o => o.p.kind === "throw");
 console.log("Kalibrierung, echte Würfe (n=" + T.length + ")");

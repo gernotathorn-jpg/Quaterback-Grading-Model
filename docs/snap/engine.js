@@ -26,14 +26,16 @@ const sig = z => 1 / (1 + Math.exp(-z));
 const hyp = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-export function decode(raw) {
+// sit: anderer Spielstand für denselben Spielzug (Yardline, Down, ...); mirror: links/rechts gespiegelt
+export function decode(raw, sit = {}, mirror = false) {
+  const s = { ...raw, ...sit, mirror }, dx = raw.yl - s.yl;
+  s.los = 110 - s.yl;
   const path = d => {
     const n = d.length / 2, out = new Array(n);
     let x = 0, y = 0;
-    for (let i = 0; i < n; i++) { x += d[i]; y += d[n + i]; out[i] = { x: x / 10, y: y / 10 }; }
+    for (let i = 0; i < n; i++) { x += d[i]; y += d[n + i]; out[i] = { x: x / 10 + dx, y: mirror ? WIDTH - y / 10 : y / 10 }; }
     return out;
   };
-  const s = { ...raw, los: 110 - raw.yl };
   s.ball = path(raw.ball);
   s.players = raw.players.map(([role, num, name, pos, d], i) => ({ i, role, num, name, pos, path: path(d) }));
   s.qbp = s.players[0];
@@ -76,6 +78,28 @@ export function startLive(s) {
   for (const p of s.players) if (p.role === "L" || p.rush) p.off = { x: 0, y: 0 };
 }
 export const stopLive = s => { s.live = null; };
+// Lauf nach Fang oder Scramble: alle Positionen ab jetzt frei simuliert
+function freeze(s, t) { const all = s.players.map(p => at(s, p, t)); s.players.forEach((p, i) => { p.abs = all[i]; }); }
+function chase(s, q, dt, v, skip) {
+  let near = 99;
+  for (const d of s.def) {
+    const D = hyp(d.abs, q), go = Math.min(Math.max(0, D - 0.7), v(d) * dt);
+    if (D > 0.01 && d !== skip) { d.abs.x += (q.x - d.abs.x) / D * go; d.abs.y += (q.y - d.abs.y) / D * go; }
+    near = Math.min(near, hyp(d.abs, q));
+  }
+  return near;
+}
+export function startCarry(s, t, p, spot, yards) {
+  freeze(s, t); p.abs = { ...spot };
+  s.carry = { p, x0: spot.x, to: Math.min(s.los + yards, 113), side: Math.sign(spot.y - WIDTH / 2) || 1, v: 5, t: 0 };
+}
+// true, sobald der Ballträger am Ziel ist
+export function stepCarry(s, dt) {
+  const c = s.carry, a = c.p.abs, left = c.to - a.x; c.t += dt; c.v = Math.min(9, c.v + 5 * dt);
+  if (Math.abs(left) > 0.15) { a.x += Math.sign(left) * Math.min(Math.abs(left), c.v * dt); a.y = clamp(a.y + c.side * 1.4 * dt, 1, WIDTH - 1); }
+  chase(s, a, dt, () => left > 6 ? 5.5 : 8);
+  return Math.abs(left) <= 0.15 || c.t > 9;
+}
 // fwd/right: Stick in Feldrichtung, Betrag bis 1. Rückgabe true = Sack.
 export function step(s, t, dt, fwd, right) {
   const L = s.live, f = Math.min(s.snap + t * HZ, s.rel), real = lerpPath(s.qbp.path, f), late = t - s.relT;
@@ -84,25 +108,33 @@ export function step(s, t, dt, fwd, right) {
     Object.assign(L, { free: true, x: q.x, y: q.y, vx: v.x, vy: v.y });
   }
   if (L.free) {
-    const ax = fwd * QB_V * (fwd < 0 ? 0.6 : 1) - L.vx, ay = -right * QB_V - L.vy, a = Math.hypot(ax, ay), k = a ? Math.min(1, QB_A * dt / a) : 0;
+    const V = L.run ? 6.2 : QB_V, ax = fwd * V * (fwd < 0 ? 0.6 : 1) - L.vx, ay = -right * V - L.vy, a = Math.hypot(ax, ay), k = a ? Math.min(1, QB_A * dt / a) : 0;
     L.vx += ax * k; L.vy += ay * k; L.x += L.vx * dt; L.y += L.vy * dt;
     for (const p of s.players) if (p.role === "L") {       // nicht durch die eigene Line laufen
       const o = at(s, p, t), d = Math.hypot(L.x - o.x, L.y - o.y);
       if (d < 0.8 && d > 0.01) { L.x = o.x + (L.x - o.x) / d * 0.8; L.y = o.y + (L.y - o.y) / d * 0.8; }
     }
-    L.x = clamp(L.x, 0.5, s.los - 0.6); L.y = clamp(L.y, 0.5, WIDTH - 0.5);
+    if (s.canRun && L.x > s.los + 0.2 && !L.run) { L.run = t; freeze(s, t); }
+    if (L.run) {
+      if (L.y < 0.6 || L.y > WIDTH - 0.6) return "oob";
+      if (L.x >= 110.3) return "td";
+      const since = t - L.run, near = chase(s, L, dt, d => since < 0.25 ? 1.5 : d.rush ? 4.8 : 6.6);
+      return near < 1 && since > 0.15 ? "tackle" : false;
+    }
+    L.x = clamp(L.x, 0.5, s.canRun ? 120 : s.los - 0.6); L.y = clamp(L.y, 0.5, WIDTH - 0.5);
   }
   const q = at(s, s.qbp, t);
   let near = 99;
+  const line = s.players.filter(p => p.role === "L").map(p => at(s, p, t));
   for (const p of s.players) {
     if (!p.off) continue;
-    const o = at(s, p, t), d = hyp(o, q);
+    const o = at(s, p, t), d = hyp(o, q), blocked = p.rush && line.some(l => hyp(l, o) < 1.3);   // Block bremst, löst sich mit der Zeit
     let wx, wy, v;
     if (p.rush && late > 0) {
-      const go = Math.max(0, d - 0.6) / (d || 1); wx = (q.x - o.x) * go; wy = (q.y - o.y) * go; v = Math.min(7, 3.2 + 2 * late);
+      const go = Math.max(0, d - 0.6) / (d || 1); wx = (q.x - o.x) * go; wy = (q.y - o.y) * go; v = blocked ? Math.min(5, 1.6 + 1.3 * late) : Math.min(7, 3.2 + 2 * late);
     } else {
       const c = clamp(1.15 - hyp(lerpPath(p.path, f), real) / 10, 0, 1);
-      wx = (q.x - real.x) * c - p.off.x; wy = (q.y - real.y) * c - p.off.y; v = p.rush ? 4.2 : 3.4;
+      wx = (q.x - real.x) * c - p.off.x; wy = (q.y - real.y) * c - p.off.y; v = p.rush ? (blocked ? 2.2 : 4.2) : 3.4;
     }
     const w = Math.hypot(wx, wy), k = w ? Math.min(1, v * dt / w) : 0;
     p.off.x += wx * k; p.off.y += wy * k;
@@ -116,6 +148,7 @@ export function step(s, t, dt, fwd, right) {
 export function at(s, p, t) {
   const f = s.snap + t * HZ;
   if (s.live) {
+    if (p.abs && p !== s.qbp) return p.abs;
     if (p === s.qbp && s.live.free) return { x: s.live.x, y: s.live.y };
     if (p.off) { const b = lerpPath(p.path, Math.min(f, s.rel)); return { x: b.x + p.off.x, y: b.y + p.off.y }; }
   }
